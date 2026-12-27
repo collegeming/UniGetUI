@@ -116,6 +116,7 @@ public sealed class InstallOptionsDialogTests : IDisposable
             vm.ResetLocationCommand.Execute(null);
             vm.ApplyChanges();
             Assert.Empty(options.CustomInstallLocation);
+            return true;
         }, CancellationToken.None);
 #endif
 
