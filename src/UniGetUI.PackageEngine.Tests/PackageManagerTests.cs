@@ -29,6 +29,7 @@ namespace UniGetUI.PackageEngine.Tests;
 public sealed class PackageManagerTests : IDisposable
 {
     private readonly string _testRoot;
+    private readonly string? _previousHealthPath;
 
     public PackageManagerTests()
     {
@@ -53,6 +54,10 @@ public sealed class PackageManagerTests : IDisposable
             SecureSettings.ResolveKey(SecureSettings.K.AllowCustomManagerPaths),
             false
         );
+
+        _previousHealthPath = ManagerHealthStore.TestPathOverride;
+        ManagerHealthStore.TestPathOverride = Path.Combine(_testRoot, "ManagerHealth.json");
+        ManagerHealthStore.ResetForTests();
     }
 
     public void Dispose()
@@ -64,6 +69,9 @@ public sealed class PackageManagerTests : IDisposable
             SecureSettings.ResolveKey(SecureSettings.K.AllowCustomManagerPaths),
             false
         );
+
+        ManagerHealthStore.TestPathOverride = _previousHealthPath;
+        ManagerHealthStore.ResetForTests();
 
         CoreData.TEST_DataDirectoryOverride = null;
         SecureSettings.TEST_SecureSettingsRootOverride = null;
