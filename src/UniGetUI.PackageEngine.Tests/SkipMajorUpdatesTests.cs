@@ -17,6 +17,14 @@ using UniGetUI.PackageEngine.Tests.Infrastructure.Fakes;
 
 namespace UniGetUI.PackageEngine.Tests;
 
+// These classes mutate process-wide settings, health records and timeouts.
+[CollectionDefinition(Name, DisableParallelization = true)]
+public sealed class SerializedGlobalStateTestCollection
+{
+    public const string Name = "Serialized global-state tests";
+}
+
+[Collection(SerializedGlobalStateTestCollection.Name)]
 public sealed class SkipMajorUpdatesTests : IDisposable
 {
     private static readonly string[] Feed =

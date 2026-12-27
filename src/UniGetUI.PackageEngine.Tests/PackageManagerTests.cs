@@ -25,6 +25,7 @@ using UniGetUI.PackageOperations;
 
 namespace UniGetUI.PackageEngine.Tests;
 
+[Collection(SerializedGlobalStateTestCollection.Name)]
 public sealed class PackageManagerTests : IDisposable
 {
     private readonly string _testRoot;
