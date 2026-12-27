@@ -230,7 +230,7 @@ internal static class GitHubTestJson
     public static string DeviceError(string error, string? description = null) =>
         $"{{\"error\":{Quote(error)},\"error_description\":{(description is null ? "null" : Quote(description))}}}";
 
-    public static string Quote(string value) => JsonEncodedText.Encode(value).Value;
+    public static string Quote(string value) => "\"" + JsonEncodedText.Encode(value).Value + "\"";
 }
 
 internal static class GitHubTestData
