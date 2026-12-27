@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.RegularExpressions;
 using UniGetUI.Core.Logging;
 using UniGetUI.Core.SettingsEngine;
@@ -5,6 +6,7 @@ using UniGetUI.Core.Tools;
 using UniGetUI.PackageEngine.Classes.Manager.BaseProviders;
 using UniGetUI.PackageEngine.Enums;
 using UniGetUI.PackageEngine.Interfaces;
+using UniGetUI.PackageEngine.PackageClasses;
 using UniGetUI.PackageEngine.Serializable;
 using Architecture = UniGetUI.PackageEngine.Enums.Architecture;
 
@@ -155,6 +157,12 @@ internal sealed partial class ChocolateyPkgOperationHelper : BasePkgOperationHel
     protected override IReadOnlyList<string> _getOperationParameters(
         IPackage package,
         InstallOptions options,
+        OperationType operation
+    ) => _getOperationParameters(package, options, operation, standalone: false);
+
+    protected override IReadOnlyList<string> _getOperationParameters(
+        IPackage package,
+        InstallOptions options,
         OperationType operation,
         bool standalone
     )
@@ -162,15 +170,6 @@ internal sealed partial class ChocolateyPkgOperationHelper : BasePkgOperationHel
         if (!standalone)
             ApplyElevationRequirements(package, options, operation);
 
-        return _getOperationParameters(package, options, operation);
-    }
-
-    protected override IReadOnlyList<string> _getOperationParameters(
-        IPackage package,
-        InstallOptions options,
-        OperationType operation
-    )
-    {
         List<string> parameters =
         [
             operation switch
@@ -210,6 +209,29 @@ internal sealed partial class ChocolateyPkgOperationHelper : BasePkgOperationHel
 
         parameters.Add(Chocolatey.GetProxyArgument());
 
+        // A reinstall-on-update also uses the install verb, but must not retarget an existing app.
+        if (operation is OperationType.Install && !package.IsUpgradable && options.CustomInstallLocation.Length != 0
+            && InstallDirectoryPolicy.GetRule(package) is { Length: > 0 } rule)
+        {
+            string target = InstallDirectoryPolicy.ValidateTarget(options.CustomInstallLocation);
+            // NSIS consumes everything after /D=, including spaces. Only the outer choco argument is quoted.
+            string native = rule switch
+            {
+                "inno" => $"/DIR=\"{target}\"",
+                "nsis" => $"/D={target}",
+                "msi:INSTALLDIR" or "msi:INSTALLFOLDER" or "msi:APPLICATIONFOLDER" or "msi:APPDIR" or "msi:TARGETDIR"
+                    => $"{rule[4..]}=\"{target}\"",
+                _ => throw new InvalidDataException("Invalid Chocolatey install rule."),
+            };
+            if (!HasMatchingArguments(options.CustomParameters_Install, native))
+            {
+                parameters.Add("--install-arguments");
+                parameters.Add(standalone
+                    ? "'" + CoreTools.EscapePowerShellSingleQuotedContent(native.Replace("\"", "\"\"")) + "'"
+                    : CoreTools.EscapeCommandLineArgument(native));
+            }
+        }
+
         parameters.AddRange(
             operation switch
             {
@@ -220,6 +242,103 @@ internal sealed partial class ChocolateyPkgOperationHelper : BasePkgOperationHel
         );
 
         return parameters;
+    }
+
+    private static InvalidOperationException ConflictingArguments() => new(CoreTools.Translate(
+        "Chocolatey install arguments conflict with the requested installation folder. Check the custom install parameters."
+    ));
+
+    [GeneratedRegex(@"(?:^|[\s='"":])(?:/D(?:IR)?|INSTALLDIR|INSTALLFOLDER|APPLICATIONFOLDER|APPDIR|TARGETDIR)\s*=",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex NativeLocation();
+
+    private static bool SameNativeArgument(string value, string native)
+    {
+        // NSIS /D and public MSI properties are case-sensitive; Windows paths are not.
+        if (!native.StartsWith("/DIR=", StringComparison.Ordinal)
+            && !value.StartsWith(native[..(native.IndexOf('=') + 1)], StringComparison.Ordinal))
+            return false;
+        return value.Equals(native, StringComparison.OrdinalIgnoreCase)
+            || (!native.Contains(' ') && value.Equals(native.Replace("\"", ""), StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool HasMatchingArguments(List<string> parameters, string native)
+    {
+        if (parameters.Count == 0)
+            return false;
+
+        bool found = false;
+        using var arguments = CustomArguments(string.Join(' ', parameters)).GetEnumerator();
+        while (arguments.MoveNext())
+        {
+            string argument = arguments.Current.Trim('\'');
+            int separator = argument.IndexOfAny(['=', ':']);
+            string name = separator < 0 ? argument : argument[..separator];
+            if (name.StartsWith('-') || name.StartsWith('/'))
+            {
+                switch (name.TrimStart('-', '/').Replace("-", "").ToLowerInvariant())
+                {
+                    case "ia" or "installargs" or "installarguments":
+                        string value = separator >= 0 ? argument[(separator + 1)..]
+                            : arguments.MoveNext() ? arguments.Current : throw ConflictingArguments();
+                        if (found || !SameNativeArgument(value.Trim('\''), native))
+                            throw ConflictingArguments();
+                        found = true;
+                        continue;
+                    // Never override package defaults or send a single package's target to dependencies.
+                    case "dir" or "directory" or "installdir" or "installdirectory" or "installargumentssensitive":
+                    case "o" or "override" or "overrideargs" or "overridearguments":
+                    case "argsglobal" or "installargsglobal" or "applyargstodependencies" or "applyinstallargumentstodependencies":
+                        throw ConflictingArguments();
+                }
+            }
+            if (NativeLocation().IsMatch(argument))
+                throw ConflictingArguments();
+        }
+        return found;
+    }
+
+    // The options editor splits even quoted values at spaces. Read the joined Windows command line,
+    // including escaped quotes, without changing the saved arguments or guessing at an unmatched quote.
+    private static IEnumerable<string> CustomArguments(string command)
+    {
+        StringBuilder argument = new();
+        bool quoted = false;
+        bool started = false;
+        for (int i = 0; i < command.Length; i++)
+        {
+            if (!quoted && char.IsWhiteSpace(command[i]))
+            {
+                if (started)
+                    yield return argument.ToString();
+                argument.Clear();
+                started = false;
+                continue;
+            }
+            started = true;
+            if (command[i] == '"')
+            {
+                int slashes = 0;
+                while (slashes < i && command[i - slashes - 1] == '\\')
+                    slashes++;
+                argument.Length -= (slashes + 1) / 2;
+                if (slashes % 2 != 0)
+                    argument.Append('"');
+                else if (quoted && i + 1 < command.Length && command[i + 1] == '"')
+                {
+                    argument.Append('"');
+                    i++;
+                }
+                else
+                    quoted = !quoted;
+            }
+            else
+                argument.Append(command[i]);
+        }
+        if (quoted)
+            throw ConflictingArguments();
+        if (started)
+            yield return argument.ToString();
     }
 
     protected override OperationVeredict _getOperationResult(

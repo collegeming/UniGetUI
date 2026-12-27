@@ -170,7 +170,16 @@ namespace UniGetUI.PackageEngine.PackageClasses
                 Logger.Debug(
                     $"Package {package.Id} does not override options, will use package manager's default..."
                 );
+                string alias = instance.InstallFolderAlias;
                 instance = LoadForManager(package.Manager);
+                instance.InstallFolderAlias = alias;
+            }
+            else if (instance.CustomInstallLocation.Length == 0
+                && InstallDirectoryPolicy.Supports(package.Manager.Id) && InstallDirectoryPolicy.Root.Length != 0)
+            {
+                // Choosing a version or scope does not opt out of the manager's default directory.
+                instance.CustomInstallLocation = LoadForManager(package.Manager).CustomInstallLocation;
+                locationIsExplicit = false;
             }
 
             instance.CustomInstallLocation = ExpandPackagePlaceholders(

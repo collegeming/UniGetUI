@@ -15,32 +15,65 @@ using UniGetUI.PackageEngine.Interfaces;
 using UniGetUI.PackageEngine.ManagerClasses.Classes;
 using UniGetUI.PackageEngine.ManagerClasses.Manager;
 using UniGetUI.PackageEngine.PackageClasses;
+using UniGetUI.PackageEngine.Serializable;
 using UniGetUI.PackageEngine.Structs;
 using Architecture = UniGetUI.PackageEngine.Enums.Architecture;
 
 namespace UniGetUI.PackageEngine.Managers.ScoopManager
 {
-    public partial class Scoop : PackageManager
+    public partial class Scoop : PackageManager, IScoopInstallRoot
     {
+        /// <summary>Unquoted arguments for the official Scoop bootstrapper, never for package installs.</summary>
+        public static string[] GetInstallerArguments(string root)
+        {
+            if (root.Length == 0)
+                return [];
+
+            root = InstallDirectoryPolicy.ValidateRoot(root);
+            return
+            [
+                "-ScoopDir", InstallDirectoryPolicy.ValidateTarget(Path.Join(root, "Scoop")),
+                "-ScoopGlobalDir", InstallDirectoryPolicy.ValidateTarget(Path.Join(root, "ScoopGlobal")),
+            ];
+        }
+
+        private Task InstallScoopAsync()
+        {
+            if (Settings.Get(Settings.K.ProhibitElevation))
+                throw new UnauthorizedAccessException(CoreTools.Translate(
+                    "{0} asks for administrator rights on its own to finish this operation, and elevation is prohibited in UniGetUI's settings.",
+                    DisplayName
+                ));
+            if (Status.Found || HasExecutable())
+                throw new InvalidOperationException(CoreTools.Translate("Scoop is already installed."));
+
+            string script = Path.Join(CoreData.UniGetUIExecutableDirectory, "Assets", "Utilities", "install_scoop.ps1");
+            string[] arguments = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
+                .. GetInstallerArguments(InstallDirectoryPolicy.Root)];
+            return RunMaintenanceCommandAsync(
+                CoreData.PowerShell5,
+                string.Join(' ', arguments.Select(CoreTools.EscapeCommandLineArgument)),
+                elevated: true
+            );
+        }
+
         protected override IEnumerable<ManagerMaintenanceAction> GetExtraMaintenanceActions()
         {
             if (!OperatingSystem.IsWindows())
                 yield break;
 
-            yield return new ManagerMaintenanceAction
+            if (!Status.Found)
             {
-                Id = "install-scoop",
-                AvailableWhenNotReady = true,
-                Title = CoreTools.Translate("Install Scoop"),
-                Description = CoreTools.Translate("Download and install Scoop. Requires administrator rights."),
-                RequiresElevation = true,
-                RunAsync = () =>
-                    RunMaintenanceCommandAsync(
-                        CoreData.PowerShell5,
-                        $"-ExecutionPolicy Bypass -File \"{Path.Join(CoreData.UniGetUIExecutableDirectory, "Assets", "Utilities", "install_scoop.ps1")}\"",
-                        elevated: true
-                    ),
-            };
+                yield return new ManagerMaintenanceAction
+                {
+                    Id = "install-scoop",
+                    AvailableWhenNotReady = true,
+                    Title = CoreTools.Translate("Install Scoop"),
+                    Description = CoreTools.Translate("Download and install Scoop. Requires administrator rights."),
+                    RequiresElevation = true,
+                    RunAsync = InstallScoopAsync,
+                };
+            }
             yield return new ManagerMaintenanceAction
             {
                 Id = "uninstall-scoop",
@@ -519,8 +552,7 @@ namespace UniGetUI.PackageEngine.Managers.ScoopManager
             List<Package> packages = [];
             Dictionary<string, string> pinnedInstalls = [];
             IReadOnlyList<int>? columns = null;
-            ScoopRoots roots = ResolveRoots(_scoopScript, Environment.GetEnvironmentVariable, ReadFileIfExists,
-                Environment.GetFolderPath);
+            ScoopRoots roots = CurrentRoots();
             foreach (string rawLine in lines)
             {
                 string line = ScoopTable.StripAnsiSequences(rawLine);
@@ -587,6 +619,20 @@ namespace UniGetUI.PackageEngine.Managers.ScoopManager
 
         /// <summary>The user and global roots Scoop lists apps from; null where they cannot be told.</summary>
         internal sealed record ScoopRoots(string? User, string? Global);
+
+        private ScoopRoots CurrentRoots() => ResolveRoots(
+            _scoopScript, Environment.GetEnvironmentVariable, ReadFileIfExists, Environment.GetFolderPath
+        );
+
+        public string GetAppsDirectory(IPackage package, InstallOptions options) =>
+            GetAppsDirectory(package, options, CurrentRoots());
+
+        internal static string GetAppsDirectory(IPackage package, InstallOptions options, ScoopRoots roots)
+        {
+            bool global = ScoopPkgOperationHelper.IsGlobalScope(package, options)
+                || options.CustomParameters_Install.Any(ScoopPkgOperationHelper.IsGlobalFlag);
+            return (global ? roots.Global : roots.User) is { } root ? $@"{root}\apps" : "";
+        }
 
         /// <summary>
         /// Scoop's own precedence: <c>SCOOP</c>, then the configuration's <c>root_path</c>, then the
@@ -887,7 +933,7 @@ namespace UniGetUI.PackageEngine.Managers.ScoopManager
             found = _found;
             _scoopScript = _found ? executable : null;
             callArguments =
-                $"-NoProfile -ExecutionPolicy Bypass -Command \"{executable.Replace(" ", "` ")}\" ";
+                $"-NoProfile -ExecutionPolicy Bypass -Command \"& {CoreTools.EscapePowerShellSingleQuoted(executable)}\" ";
         }
 
         protected override IReadOnlyList<string> _getOperationCallArgs(

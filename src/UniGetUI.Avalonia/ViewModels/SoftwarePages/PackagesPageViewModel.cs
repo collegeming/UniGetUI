@@ -802,6 +802,8 @@ public partial class PackagesPageViewModel : ViewModelBase
     public void SubmitSearch()
     {
         string query = MegaQueryText.Trim();
+        if (Loader is DiscoverablePackagesLoader)
+            query = FilterHelpers.DiscoveryQuery(query);
 
         // Empty queries browse the selected managers that support them.
         bool browse = Loader is DiscoverablePackagesLoader && query.Length == 0;
@@ -1565,6 +1567,20 @@ public partial class PackagesPageViewModel : ViewModelBase
     // ─── FilterHelpers (inner static class) ──────────────────────────────────
     internal static class FilterHelpers
     {
+        // Search and the local results filter must use the same ID, before punctuation is stripped.
+        public static string DiscoveryQuery(string query)
+        {
+#if WINDOWS
+            if ((query.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                 || query.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                 || query.StartsWith("github.com/", StringComparison.OrdinalIgnoreCase)
+                 || query.StartsWith("www.github.com/", StringComparison.OrdinalIgnoreCase))
+                && PackageEngine.Managers.GitHubManager.GitHub.TryParseRepositoryId(query, out string id))
+                return id;
+#endif
+            return query;
+        }
+
         public static string NormalizeCase(string input) => input.ToLower();
 
         public static string NormalizeSpecialCharacters(string input)

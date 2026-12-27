@@ -457,6 +457,14 @@
                                              Padding="0" FontSize="12"/>
                         </Grid>
 
+                        <StackPanel IsVisible="{Binding CanUseFolderAlias}" Spacing="6">
+                            <TextBlock Text="{Binding FolderAliasLabel}" TextWrapping="Wrap"/>
+                            <TextBox Classes="install-option-input search-field-standalone"
+                                     Text="{Binding FolderAlias}"
+                                     automation:AutomationProperties.Name="{Binding FolderAliasLabel}"/>
+                            <TextBlock Text="{Binding FolderPreview}" TextWrapping="Wrap" Opacity="0.8"/>
+                        </StackPanel>
+
                         <StackPanel IsVisible="{Binding PythonEnabled}" Spacing="8">
 
                             <Border Height="1" Background="{DynamicResource AppBorderBrush}"

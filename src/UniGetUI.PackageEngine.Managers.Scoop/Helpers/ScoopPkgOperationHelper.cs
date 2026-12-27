@@ -12,6 +12,13 @@ internal sealed class ScoopPkgOperationHelper : BasePkgOperationHelper
     public ScoopPkgOperationHelper(Scoop manager)
         : base(manager) { }
 
+    internal static bool IsGlobalScope(IPackage package, InstallOptions options) =>
+        (package.OverridenOptions.Scope ?? options.InstallationScope).ToLowerInvariant() is PackageScope.Global or "global";
+
+    internal static bool IsGlobalFlag(string argument) =>
+        argument.Equals("-g", StringComparison.OrdinalIgnoreCase)
+        || argument.Equals("--global", StringComparison.OrdinalIgnoreCase);
+
     protected override IReadOnlyList<string> _getOperationParameters(
         IPackage package,
         InstallOptions options,
@@ -37,27 +44,21 @@ internal sealed class ScoopPkgOperationHelper : BasePkgOperationHelper
         if (operation is OperationType.Update && ((Scoop)Manager).IsPinnedInstall(package))
             parameters.Add("--force");
 
-        if (
-            package.OverridenOptions.Scope == PackageScope.Global
-            || (
-                package.OverridenOptions.Scope is null
-                && options.InstallationScope == PackageScope.Global
-            )
-        )
+        var customParameters = operation switch
+        {
+            OperationType.Update => options.CustomParameters_Update,
+            OperationType.Uninstall => options.CustomParameters_Uninstall,
+            _ => options.CustomParameters_Install,
+        };
+        if (IsGlobalScope(package, options))
         {
             // Scoop requires admin rights to install global packages
             package.OverridenOptions.RunAsAdministrator = true;
-            parameters.Add("--global");
+            if (!customParameters.Any(IsGlobalFlag))
+                parameters.Add("--global");
         }
 
-        parameters.AddRange(
-            operation switch
-            {
-                OperationType.Update => options.CustomParameters_Update,
-                OperationType.Uninstall => options.CustomParameters_Uninstall,
-                _ => options.CustomParameters_Install,
-            }
-        );
+        parameters.AddRange(customParameters);
 
         if (operation is OperationType.Uninstall)
         {

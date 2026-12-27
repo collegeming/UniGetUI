@@ -156,13 +156,15 @@ public partial class InstallOptionsViewModel : ObservableObject
     // ── Profile combo ──────────────────────────────────────────────────────────
     public ObservableCollection<string> ProfileOptions { get; } = [];
 
-    [ObservableProperty] private string? _selectedProfile;
-    [ObservableProperty] private string _proceedButtonLabel = "";
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(ProceedCommand))]
+    private string? _selectedProfile;
+    public string? ProceedButtonLabel { get; }
+    public bool HasOperation => ProceedButtonLabel is not null;
     [ObservableProperty] private string _manualActionLabel = "";
 
     partial void OnSelectedProfileChanged(string? value)
     {
-        ProceedButtonLabel = value ?? "";
         ManualActionLabel = CurrentOp() switch
         {
             OperationType.Update => CoreTools.Translate("Manual update"),
@@ -219,6 +221,11 @@ public partial class InstallOptionsViewModel : ObservableObject
     [ObservableProperty] private string? _selectedScope;
 
     [ObservableProperty] private string _locationText = "";
+    [ObservableProperty] private string _folderAlias = "";
+    [ObservableProperty] private string _folderPreview = "";
+    public bool CanUseFolderAlias => InstallDirectoryPolicy.Supports(_package.Manager.Id) && InstallDirectoryPolicy.Root.Length != 0;
+    public string FolderAliasLabel => CoreTools.Translate("Folder name under the installation root (optional)");
+    partial void OnFolderAliasChanged(string value) => Refresh();
     [ObservableProperty] private bool _locationEnabled;
 
     // ── Python tab section (uv tools) ─────────────────────────────────────────
@@ -326,7 +333,8 @@ public partial class InstallOptionsViewModel : ObservableObject
         CanUninstallPrev = caps.CanUninstallPreviousVersionsAfterUpdate;
         CanUninstallBeforeUpdate = PackageOperation.SupportsUninstallBeforeUpdate(package);
         HasCustomScopes = caps.SupportsCustomScopes;
-        HasCustomLocations = caps.SupportsCustomLocations;
+        HasCustomLocations = caps.SupportsCustomLocations
+            || (OperatingSystem.IsWindows() && InstallDirectoryPolicy.Supports(package.Manager.Id));
 
         // Security-gated sections (disabled by default; toggled in security settings)
         CliEnabled = SecureSettings.Get(SecureSettings.K.AllowCLIArguments);
@@ -339,13 +347,15 @@ public partial class InstallOptionsViewModel : ObservableObject
         ProfileOptions.Add(installLabel);
         ProfileOptions.Add(updateLabel);
         ProfileOptions.Add(uninstallLabel);
-        SelectedProfile = operation switch
+        // The caller executes its original operation; changing profiles only changes the preview.
+        ProceedButtonLabel = operation switch
         {
+            OperationType.Install => installLabel,
             OperationType.Update => updateLabel,
             OperationType.Uninstall => uninstallLabel,
-            _ => installLabel,
+            _ => null,
         };
-        ProceedButtonLabel = SelectedProfile;
+        SelectedProfile = ProceedButtonLabel ?? installLabel;
 
         // Follow-global
         FollowGlobal = !options.OverridesNextLevelOpts;
@@ -405,7 +415,8 @@ public partial class InstallOptionsViewModel : ObservableObject
 
         // Location
         LocationText = options.CustomInstallLocation;
-        LocationEnabled = caps.SupportsCustomLocations;
+        FolderAlias = options.InstallFolderAlias;
+        LocationEnabled = HasCustomLocations;
 
         // Python (managers that can run a tool on a chosen interpreter, such as uv tools)
         string defaultPythonLabel = CoreTools.Translate("Default");
@@ -497,9 +508,12 @@ public partial class InstallOptionsViewModel : ObservableObject
         CloseRequested?.Invoke(this, EventArgs.Empty);
     }
 
-    [RelayCommand]
+    private bool CanProceed() => HasOperation && SelectedProfile == ProceedButtonLabel;
+
+    [RelayCommand(CanExecute = nameof(CanProceed))]
     private void Proceed()
     {
+        if (!CanProceed()) return;
         ApplyToOptions();
         ShouldProceedWithOperation = true;
         CloseRequested?.Invoke(this, EventArgs.Empty);
@@ -618,9 +632,10 @@ public partial class InstallOptionsViewModel : ObservableObject
         if (!_uiLoaded) return;
         // Edits start overlapping refreshes; only the latest one may publish its results.
         int generation = Interlocked.Increment(ref _refreshGeneration);
-        string command = await BuildCurrentCommandAsync();
+        var preview = await BuildPreviewAsync();
         if (generation != _refreshGeneration) return;
-        CommandPreview = command;
+        FolderPreview = preview.Folder;
+        CommandPreview = preview.Command;
         await RefreshBrokerNoticesAsync(generation);
     }
 
@@ -650,8 +665,12 @@ public partial class InstallOptionsViewModel : ObservableObject
             // this may be the registry-detected location rather than the configured one).
             var issues = await Task.Run(() =>
             {
-                // Apply the manager's own elevation requirements first, as the brokered
-                // operation does (e.g. a WinGet installer that must run elevated).
+                // Brokered Chocolatey installs either fall back without a folder or stop before submission.
+                if (op is OperationType.Install && _package.Manager.Id == "chocolatey"
+                    && InstallDirectoryPolicy.Mode != "Strict")
+                    applied.CustomInstallLocation = "";
+                else if (op is OperationType.Install && CanUseFolderAlias)
+                    applied.CustomInstallLocation = InstallDirectoryPolicy.Preview(_package, applied);
                 _package.Manager.OperationHelper.ApplyElevationRequirements(_package, applied, op);
                 return BrokerRequestBuilder.FindProblems(
                     _package,
@@ -718,19 +737,31 @@ public partial class InstallOptionsViewModel : ObservableObject
 
     /// <summary>Builds the CLI command for the currently selected operation and options,
     /// identical to the live preview. Used by the Copy / Open-in-terminal actions.</summary>
-    public async Task<string> BuildCurrentCommandAsync()
+    public async Task<string> BuildCurrentCommandAsync() => (await BuildPreviewAsync()).Command;
+
+    private async Task<(string Command, string Folder)> BuildPreviewAsync()
     {
         var snap = SnapshotOptions();
         var op = CurrentOp();
         var applied = await InstallOptionsFactory.LoadApplicableAsync(_package, overridePackageOptions: snap);
+        string folder = "";
         try
         {
-            return await Task.Run(() => StandaloneCommand.Build(_package, applied, op));
+            if (op is OperationType.Install && CanUseFolderAlias)
+            {
+                folder = await Task.Run(() => InstallDirectoryPolicy.Preview(_package, applied));
+                applied.CustomInstallLocation = folder;
+            }
+            return (await Task.Run(() => StandaloneCommand.Build(_package, applied, op)), folder);
+        }
+        catch (InvalidDataException ex)
+        {
+            return ("", ex.Message);
         }
         catch (InvalidOperationException ex)
         {
             Logger.Warn($"[InstallOptionsViewModel] No command line for {_package.Id}: {ex.Message}");
-            return "";
+            return ("", folder);
         }
     }
 
@@ -873,6 +904,7 @@ public partial class InstallOptionsViewModel : ObservableObject
         o.Uv_PythonOptionsChosen = PythonEnabled;
 
         o.CustomInstallLocation = LocationText;
+        o.InstallFolderAlias = FolderAlias.Trim();
         o.CustomParameters_Install = Split(ParamsInstall);
         o.CustomParameters_Update = Split(ParamsUpdate);
         o.CustomParameters_Uninstall = Split(ParamsUninstall);
@@ -903,6 +935,9 @@ public partial class InstallOptionsViewModel : ObservableObject
         _options.SkipMajorUpdates = s.SkipMajorUpdates;
         _options.OverridesNextLevelOpts = s.OverridesNextLevelOpts;
         _options.BundleScopeIsExplicit = false;
+        if (_options.PreRelease != s.PreRelease || _options.Version != s.Version)
+            _options.BundleVersionMode = "";
+        _options.InstallFolderAlias = s.InstallFolderAlias;
         _options.PreRelease = s.PreRelease;
         _options.Version = s.Version;
         _options.Architecture = s.Architecture;

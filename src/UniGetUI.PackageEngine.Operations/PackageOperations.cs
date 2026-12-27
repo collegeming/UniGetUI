@@ -39,7 +39,7 @@ using UniGetUI.PackageEngine.Managers.WingetManager;
 
 namespace UniGetUI.PackageEngine.Operations
 {
-    public abstract class PackageOperation : AbstractProcessOperation
+    public abstract partial class PackageOperation : AbstractProcessOperation
     {
         /// <summary>
         /// Raised when an operation that must be routed through the Devolutions Agent broker
@@ -194,7 +194,11 @@ namespace UniGetUI.PackageEngine.Operations
             }
             else
             {
-                Options = options;
+                // Fallback and resolved machine paths belong to this operation, never to the caller's settings.
+                bool newLocationCapable = InstallDirectoryPolicy.Supports(package.Manager.Id) || package.Manager is IScoopInstallRoot;
+                Options = role is OperationType.Install && newLocationCapable ? options.Copy() : options;
+                if (_uninstallPrerequisite is not null && newLocationCapable)
+                    Options.CustomInstallLocation = GetBrokerInstallLocation(package, options, OperationType.Update) ?? "";
             }
 
             Initialize();
@@ -508,6 +512,8 @@ namespace UniGetUI.PackageEngine.Operations
                 }
             }
 
+            if (!await RecheckInstallDirectoryAsync(local: false))
+                return OperationVeredict.Failure;
             return await PerformBrokerOperation();
         }
 
@@ -515,6 +521,7 @@ namespace UniGetUI.PackageEngine.Operations
         {
             _windowsInstallerBusyRetries = 0;
             WaitsForWindowsInstallerBeforeNextAttempt = false;
+            ReleaseInstallDirectory();
             base.OnRunCompleted();
         }
 
@@ -545,6 +552,9 @@ namespace UniGetUI.PackageEngine.Operations
 
         private async Task<OperationVeredict> PerformLocalOperation()
         {
+            // Check after the manager's serialization gate, not before waiting for it.
+            if (!await RecheckInstallDirectoryAsync(local: true))
+                return OperationVeredict.Failure;
             if (Package.Manager.OperationHelper is IManagedPackageOperationHelper managed)
             {
                 try
@@ -1726,6 +1736,8 @@ namespace UniGetUI.PackageEngine.Operations
                         return WinGetPkgOperationHelper.GetEffectiveUpdateLocation(package, options);
                     }
 #endif
+                    if (package.Manager.Id is "chocolatey" or "github" || package.Manager is IScoopInstallRoot)
+                        return null;
                     goto case OperationType.Install;
                 case OperationType.Install:
                     return string.IsNullOrWhiteSpace(options.CustomInstallLocation)
@@ -1921,6 +1933,16 @@ namespace UniGetUI.PackageEngine.Operations
         {
             if (RefusalBeforeStart() is { } refusal)
                 return refusal;
+
+            if (Role is OperationType.Install && _uninstallPrerequisite is null)
+            {
+                string? problem = await CheckInstallDirectoryAsync();
+                if (problem is not null)
+                {
+                    Metadata.FailureMessage = problem;
+                    return problem;
+                }
+            }
 
             bool uninstallIsScheduled = Role is OperationType.Update
                 ? _uninstallBeforeReinstall is { Status: not OperationStatus.Succeeded }
@@ -2151,6 +2173,35 @@ namespace UniGetUI.PackageEngine.Operations
      */
     public class InstallPackageOperation : PackageOperation
     {
+        private Task<IPackage>? _postInstallSnapshot;
+
+        private Task<IPackage> InstalledSnapshotAsync() => ResolveInstalledPackageSnapshotAsync(
+            string.IsNullOrWhiteSpace(Options.Version) ? Package.VersionString : Options.Version,
+            preferFallbackVersionWhenMissing: !string.IsNullOrWhiteSpace(Options.Version)
+        );
+
+        protected override async Task BeforeSuccessNotificationAsync()
+        {
+            _postInstallSnapshot = null;
+            if (!HasRequestedFolder)
+                return;
+
+            // The history and notification subscribers read SuccessMessage synchronously.
+            // Reuse the same lookup for the installed list without delaying completion indefinitely.
+            IPackage? installed = null;
+            try
+            {
+                Package.Manager.InvalidateInstalledPackages();
+                _postInstallSnapshot = InstalledSnapshotAsync();
+                installed = await _postInstallSnapshot.WaitAsync(TimeSpan.FromSeconds(12));
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn($"Could not verify the installation folder for {Package.Id}: {ex.Message}");
+            }
+            ReportInstallDirectory(installed);
+        }
+
         public InstallPackageOperation(
             IPackage package,
             InstallOptions options,
@@ -2198,11 +2249,7 @@ namespace UniGetUI.PackageEngine.Operations
                 );
             }
 
-            bool explicitVersionRequested = !string.IsNullOrWhiteSpace(Options.Version);
-            var installedPackage = await ResolveInstalledPackageSnapshotAsync(
-                explicitVersionRequested ? Options.Version : Package.VersionString,
-                preferFallbackVersionWhenMissing: explicitVersionRequested
-            );
+            var installedPackage = await (_postInstallSnapshot ?? InstalledSnapshotAsync());
             await InstalledPackagesLoader.Instance.AddForeign(installedPackage);
         }
 

@@ -30,6 +30,126 @@ public sealed class SettingsImportExportTests : IDisposable
     }
 
     [Fact]
+    public void OrdinaryImportCannotWeakenInstallationChecksOrSelectACredential()
+    {
+        Settings.SetValue(Settings.K.GitHubAuthMode, "pat");
+        Settings.SetValue(Settings.K.GitHubAuthLogin, "local");
+        Settings.SetValue(Settings.K.GitHubOAuthClientId, "local-app");
+        Settings.ImportFromString_JSON("""
+            {"GitHubAllowUnsigned":"", "GitHubAllowUnverifiedDownloads":"",
+             "GitHubAuthMode":"gh", "GitHubAuthLogin":"another-user", "GitHubOAuthClientId":"unknown-app",
+             "GitHubIncludePreReleases":""}
+            """);
+
+        Assert.Equal("pat", Settings.GetValue(Settings.K.GitHubAuthMode));
+        Assert.Equal("local", Settings.GetValue(Settings.K.GitHubAuthLogin));
+        Assert.Equal("local-app", Settings.GetValue(Settings.K.GitHubOAuthClientId));
+        Assert.True(Settings.Get(Settings.K.GitHubIncludePreReleases));
+        foreach (string flag in new[] { "GitHubAllowUnsigned", "GitHubAllowUnverifiedDownloads" })
+            Assert.False(File.Exists(Path.Join(CoreData.UniGetUIUserConfigurationDirectory, flag)));
+        string exported = Settings.ExportToString_JSON();
+        Assert.DoesNotContain("GitHubAuth", exported);
+        Assert.DoesNotContain("GitHubOAuthClientId", exported);
+    }
+
+    [Fact]
+    public void ResetSettingsPreservesLoginUntilExplicitSignOut()
+    {
+        Settings.SetValue(Settings.K.GitHubAuthMode, "pat");
+        Settings.SetValue(Settings.K.GitHubAuthLogin, "local");
+        Settings.SetValue(Settings.K.GitHubOAuthClientId, "local-app");
+        Settings.Set(Settings.K.GitHubIncludePreReleases, true);
+
+        Settings.ResetSettings();
+
+        Assert.Equal("pat", Settings.GetValue(Settings.K.GitHubAuthMode));
+        Assert.Equal("local", Settings.GetValue(Settings.K.GitHubAuthLogin));
+        Assert.Equal("local-app", Settings.GetValue(Settings.K.GitHubOAuthClientId));
+        Assert.False(Settings.Get(Settings.K.GitHubIncludePreReleases));
+    }
+
+    public static TheoryData<Settings.K, string> LocalInstallSettings => new()
+    {
+        { Settings.K.DefaultPackageInstallRoot, @"D:\LocalApps" },
+        { Settings.K.PackageInstallLocationMode, "Strict" },
+        { Settings.K.PackageInstallRules, "github/example/tool=inno" },
+    };
+
+    [Theory]
+    [MemberData(nameof(LocalInstallSettings))]
+    public void ExportToFileJson_OmitsLocalInstallSettingsAndImportPreservesThem(Settings.K setting, string value)
+    {
+        string key = Settings.ResolveKey(setting);
+        string companion = Path.Combine(CoreData.UniGetUIUserConfigurationDirectory, $"{key}.json");
+        string backup = Path.Combine(_testRoot, "backup.json");
+        Settings.SetValue(setting, value);
+        File.WriteAllText(companion, "[]");
+        Settings.SetValue(Settings.K.FreshValue, "portable");
+
+        Settings.ExportToFile_JSON(backup);
+
+        var exported = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(backup));
+        Assert.NotNull(exported);
+        Assert.DoesNotContain(key, exported.Keys);
+        Assert.DoesNotContain($"{key}.json", exported.Keys);
+
+        Settings.SetValue(Settings.K.FreshValue, "changed");
+        Settings.ImportFromFile_JSON(backup);
+
+        Assert.Equal("portable", Settings.GetValue(Settings.K.FreshValue));
+        Assert.Equal(value, Settings.GetValue(setting));
+        Assert.Equal("[]", File.ReadAllText(companion));
+    }
+
+    [Theory]
+    [MemberData(nameof(LocalInstallSettings))]
+    public void ImportFromStringJson_CannotCreateOrOverwriteLocalInstallSettings(Settings.K setting, string value)
+    {
+        string key = Settings.ResolveKey(setting);
+        string path = Path.Combine(CoreData.UniGetUIUserConfigurationDirectory, key);
+        string json = JsonSerializer.Serialize(
+            new Dictionary<string, string>
+            {
+                [key] = value,
+                [$"{key}.json"] = "[1]",
+                [Settings.ResolveKey(Settings.K.FreshValue)] = "portable",
+            }
+        );
+
+        Settings.ImportFromString_JSON(json);
+
+        Assert.Equal("portable", Settings.GetValue(Settings.K.FreshValue));
+        Assert.Empty(Settings.GetValue(setting));
+        Assert.False(File.Exists(path));
+        Assert.False(File.Exists($"{path}.json"));
+
+        Settings.SetValue(setting, "original");
+        File.WriteAllText($"{path}.json", "[]");
+        Settings.ImportFromString_JSON(json);
+
+        Assert.Equal("original", Settings.GetValue(setting));
+        Assert.Equal("original", File.ReadAllText(path));
+        Assert.Equal("[]", File.ReadAllText($"{path}.json"));
+    }
+
+    [Theory]
+    [MemberData(nameof(LocalInstallSettings))]
+    public void ResetSettings_ClearsLocalInstallSettings(Settings.K setting, string value)
+    {
+        string path = Path.Combine(CoreData.UniGetUIUserConfigurationDirectory, Settings.ResolveKey(setting));
+        Settings.SetValue(setting, value);
+        File.WriteAllText($"{path}.json", "[]");
+        Assert.Equal(value, Settings.GetValue(setting));
+
+        Settings.ResetSettings();
+
+        Assert.False(Settings.Get(setting));
+        Assert.Empty(Settings.GetValue(setting));
+        Assert.False(File.Exists(path));
+        Assert.False(File.Exists($"{path}.json"));
+    }
+
+    [Fact]
     public void ExportToStringJson_ExcludesSensitiveFiles()
     {
         Settings.Set(Settings.K.FreshBoolSetting, true);

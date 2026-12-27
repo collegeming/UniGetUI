@@ -1,19 +1,16 @@
 using System.Text;
-using System.Text.Json;
-using System.Text.Json.Nodes;
 using UniGetUI.Core.Data;
 using UniGetUI.Core.Logging;
 using UniGetUI.Core.SettingsEngine;
 using UniGetUI.Core.Tools;
 using UniGetUI.Interface.Enums;
-using UniGetUI.PackageEngine.Classes.Manager;
 using UniGetUI.PackageEngine.Classes.Manager.Classes;
 using UniGetUI.PackageEngine.Classes.Serializable;
 using UniGetUI.PackageEngine.Enums;
 using UniGetUI.PackageEngine.Interfaces;
+using UniGetUI.PackageEngine.Operations;
 using UniGetUI.PackageEngine.PackageClasses;
 using UniGetUI.PackageEngine.PackageLoader;
-using UniGetUI.PackageEngine.Serializable;
 using UniGetUI.Tui.Views.Dialogs;
 
 namespace UniGetUI.Tui.Infrastructure;
@@ -48,27 +45,8 @@ internal static class TuiBundleService
         _ => BundleFormatType.UBUNDLE,
     };
 
-    public static async Task<string> CreateBundleJsonAsync(IReadOnlyList<IPackage> unsortedPackages)
-    {
-        var exportableData = new SerializableBundle();
-        var packages = unsortedPackages.ToList();
-        packages.Sort((x, y) =>
-        {
-            if (x.Id != y.Id) return string.Compare(x.Id, y.Id, StringComparison.Ordinal);
-            if (x.Name != y.Name) return string.Compare(x.Name, y.Name, StringComparison.Ordinal);
-            return x.NormalizedVersion > y.NormalizedVersion ? -1 : 1;
-        });
-
-        foreach (var package in packages)
-        {
-            if (package is Package && !package.Source.IsVirtualManager)
-                exportableData.packages.Add(await package.AsSerializableAsync());
-            else
-                exportableData.incompatible_packages.Add(package.AsSerializable_Incompatible());
-        }
-
-        return exportableData.AsJsonString();
-    }
+    public static Task<string> CreateBundleJsonAsync(IReadOnlyList<IPackage> unsortedPackages)
+        => BundlePolicy.ExportAsync(unsortedPackages);
 
     /// <summary>Saves the current bundle (all its packages) to <paramref name="path"/>.</summary>
     public static async Task SaveAsync(string path)
@@ -99,36 +77,12 @@ internal static class TuiBundleService
     public static async Task<(int Count, bool Imported)> AddFromStringAsync(
         string content, BundleFormatType format, Func<BundleReport, Task<bool>> acknowledge, bool replaceExisting = false)
     {
-        if (format is BundleFormatType.YAML)
-            content = await SerializationHelpers.YAML_to_JSON(content);
-        else if (format is BundleFormatType.XML)
-            content = await SerializationHelpers.XML_to_JSON(content);
-
-        var bundle = await Task.Run(() => new SerializableBundle(
-            JsonNode.Parse(content) ?? throw new JsonException("Could not parse bundle JSON")));
+        var bundle = await BundlePolicy.ParseAsync(content, format);
 
         if ((int)(bundle.export_version * 10) != (int)(SerializableBundle.ExpectedVersion * 10))
             Logger.Warn($"Bundle uses schema version {bundle.export_version}, expected {SerializableBundle.ExpectedVersion}.");
 
-        var report = new BundleReport { IsEmpty = true };
-        bool allowCli = BundleImportFilter.CliArgumentsAllowed();
-        bool allowPrePost = BundleImportFilter.PrePostCommandsAllowed();
-
-        var packages = new List<IPackage>();
-        foreach (var raw in bundle.packages)
-        {
-            var manager = TuiEngine.FindManager(raw.ManagerName);
-            var (sourceName, sourceStatus) = BundleImportFilter.ClassifySource(manager, raw.Source);
-            raw.InstallationOptions = BundleImportFilter.Apply(
-                ref report,
-                new BundleReportSubject(raw.Id, raw.Name, manager?.DisplayName ?? raw.ManagerName, sourceName),
-                raw.InstallationOptions, allowCli, allowPrePost,
-                manager?.CommandLineIsShellInterpreted ?? false, sourceName, sourceStatus);
-            packages.Add(DeserializePackage(raw));
-        }
-
-        foreach (var raw in bundle.incompatible_packages)
-            packages.Add(new InvalidImportedPackage(raw, InvalidImportedPackage.ResolveSource(raw, TuiEngine.Managers)));
+        var (packages, report) = BundlePolicy.Import(bundle, TuiEngine.Managers);
 
         BundleImportFilter.LogReport(report, "TUI bundle import");
         if (!report.IsEmpty && !await acknowledge(report))
@@ -202,46 +156,55 @@ internal static class TuiBundleService
     public static async Task<int> InstallAsync(IReadOnlyList<IPackage> packages, bool? elevated = null,
         bool? interactive = null, bool? skipHash = null)
     {
+        var plan = await BundlePolicy.PreflightAsync(
+            packages, elevated: elevated, interactive: interactive, noIntegrity: skipHash);
+        if (plan.Count == 0) return 0;
+        bool previewPaths = InstallDirectoryPolicy.Root.Length > 0
+            && (plan.Count > 1 || plan[0].TargetDirectory.Length > 0);
+        if ((previewPaths || plan.Any(entry => !entry.CanInstall)) && !await ConfirmInstallationAsync(plan))
+            return 0;
+
         int started = 0;
-        foreach (var package in packages)
+        foreach (var entry in plan)
         {
-            if (package is ImportedPackage imported)
-            {
-                var registered = await imported.RegisterAndGetPackageAsync();
-                var options = await imported.LoadOptionsForInstallationAsync(
-                    registered, elevated, interactive, skipHash);
-                if (TuiPackageActions.StartInstall(registered, options)) started++;
-            }
-            else
-                Logger.Warn($"Skipping incompatible bundle package Id={package.Id}");
+            if (!entry.CanInstall || entry.Package is not ImportedPackage imported) continue;
+            if (PackageOperation.HasPendingOperation(imported, OperationType.Install)) continue;
+            var registered = await imported.RegisterAndGetPackageAsync();
+            if (TuiPackageActions.StartInstall(registered, entry.Options!)) started++;
         }
 
         return started;
     }
 
-    public static IPackage DeserializePackage(SerializablePackage raw)
+    private static async Task<bool> ConfirmInstallationAsync(IReadOnlyList<BundleInstallEntry> plan)
     {
-        IPackageManager? manager = TuiEngine.FindManager(raw.ManagerName);
-        IManagerSource? source;
-        if (manager?.Capabilities.SupportsCustomSources == true)
+        bool canInstall = plan.Any(entry => entry.CanInstall);
+        var text = new StringBuilder();
+        if (canInstall && plan.Any(entry => !entry.CanInstall))
+            text.AppendLine(CoreTools.Translate("Packages with errors will be skipped.")).AppendLine();
+        foreach (var entry in plan.OrderBy(entry => entry.CanInstall))
         {
-            if (raw.Source.Contains(": "))
-                raw.Source = raw.Source.Split(": ")[^1];
-            source = manager.SourcesHelper?.Factory.GetSourceIfExists(raw.Source);
-        }
-        else
-        {
-            source = manager?.DefaultSource;
-        }
-
-        if (manager is null || source is null)
-        {
-            var invalid = raw.GetInvalidEquivalent();
-            return new InvalidImportedPackage(invalid, InvalidImportedPackage.ResolveSource(invalid, TuiEngine.Managers));
+            text.AppendLine($"{entry.Package.Id} ({entry.Package.Source.AsString_DisplayName})");
+            if (entry.Options?.Version is { Length: > 0 } version) text.AppendLine(version);
+            if (entry.TargetDirectory.Length > 0) text.AppendLine(entry.TargetDirectory);
+            if (!entry.CanInstall) text.AppendLine(entry.Error);
+            text.AppendLine();
         }
 
-        return new ImportedPackage(raw, manager, source);
+        if (!canInstall)
+        {
+            await TuiPrompts.ShowTextAsync(CoreTools.Translate("No packages can be installed."), text.ToString());
+            return false;
+        }
+
+        TextViewerDialog? preview = null;
+        preview = new TextViewerDialog(CoreTools.Translate("Bundle installation preview"), text.ToString(),
+            [(CoreTools.Translate("Install"), () => preview!.Close(true))]);
+        return await TuiModal.ShowAsync(preview) is true;
     }
+
+    public static IPackage DeserializePackage(SerializablePackage raw)
+        => BundlePolicy.DeserializePackage(raw, TuiEngine.Managers);
 
     /// <summary>Writes a PowerShell script that installs the bundle's packages outside UniGetUI.</summary>
     public static async Task<int> CreateInstallScriptAsync(string path)

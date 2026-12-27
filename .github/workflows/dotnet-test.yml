@@ -14,6 +14,10 @@ on:
       - 'src/.editorconfig'
       - '.github/workflows/dotnet-test.yml'
       - 'scripts/run-test-shard.ps1'
+      - 'scripts/check-windows-publish.ps1'
+      - 'testing/automation/run-windows-publish-checks.ps1'
+      - 'testing/automation/run-scoop-install-tests.ps1'
+      - 'src/SharedAssets/Assets/Utilities/install_scoop.ps1'
 
   pull_request:
     branches: [ "main" ]
@@ -29,6 +33,10 @@ on:
       - 'src/.editorconfig'
       - '.github/workflows/dotnet-test.yml'
       - 'scripts/run-test-shard.ps1'
+      - 'scripts/check-windows-publish.ps1'
+      - 'testing/automation/run-windows-publish-checks.ps1'
+      - 'testing/automation/run-scoop-install-tests.ps1'
+      - 'src/SharedAssets/Assets/Utilities/install_scoop.ps1'
 
   workflow_dispatch:
 
@@ -105,7 +113,87 @@ jobs:
       shell: pwsh
       env:
         GITHUB_TOKEN: ${{ github.token }}
-      run: ./scripts/run-test-shard.ps1 -Shard ${{ matrix.shard }} -Build
+      run: ./scripts/run-test-shard.ps1 -Shard ${{ matrix.shard }} -Build -ResultsDirectory "$env:RUNNER_TEMP/results-${{ matrix.shard }}"
+
+    - name: Check Windows release isolation rules without a build payload
+      if: matrix.shard == 'app'
+      shell: pwsh
+      run: ./testing/automation/run-windows-publish-checks.ps1
+
+    - name: Check Scoop setup without network or system changes
+      if: matrix.shard == 'app'
+      shell: pwsh
+      run: ./testing/automation/run-scoop-install-tests.ps1
+
+    - name: Require GitHub Releases and installation directory regression tests
+      if: matrix.shard != 'engine-portable'
+      shell: pwsh
+      run: |
+        $required = if ('${{ matrix.shard }}' -eq 'engine-windows') {
+          'GitHubLifecycleTests.UninstallMustNotTargetAnotherProduct',
+          'GitHubLifecycleTests.MatchedReceiptUsesCorrectMsiAndClearsRecord',
+          'GitHubLifecycleTests.ReinstallBeforeUpdateIsDisabled',
+          'GitHubLifecycleTests.CorruptReceiptsMustBePreserved',
+          'GitHubLifecycleTests.UpdateDetailsShouldUseNewVersion',
+          'GitHubLifecycleTests.TimeoutInSecondRepoPreservesFirstUpdate',
+          'GitHubLifecycleTests.RateLimitMustNotBeSuccessfulEmptySearch',
+          'GitHubLifecycleTests.UpdateHonorsExplicitTarget',
+          'GitHubLifecycleTests.StoredReleaseNotOfferedAgain',
+          'GitHubLifecycleTests.UninstallableReleasesAreNotVersionChoices',
+          'GitHubInstallerSafetyTests.ExeUpdateRejectsAnotherProductOrPublisherBeforeLaunch',
+          'GitHubInstallerSafetyTests.NsisUsesRecordedKindAndKeepsReceiptOnUninstallerFailure',
+          'GitHubInstallerSafetyTests.MatchingDigestCannotWaiveSignatureCheck',
+          'GitHubInstallerSafetyTests.InstallationReportsLockedStoreAndLeavesRecoverableReceipt',
+          'GitHubManagerTests.PinnedReleaseRequiresUniqueEligibleTagAndPrefersExactSpelling',
+          'GitHubManagerTests.PinnedReleaseResolvesAliasesAcrossPages',
+          'GitHubManagerTests.StableBundleDetailsIgnoreGlobalPreviewAndStaleSelection',
+          'GitHubAssetSelectorTests.SelectAssetRequiresAnInstalledVariantOrPatternToResolveTiedProducts',
+          'GitHubAuthTests.LogoutInvalidatesLateValidationAcrossAllSignInMethods',
+          'GitHubDownloaderTests.InvalidDigestIsRejectedBeforeAnyRequest',
+          'GitHubInstallDirectoryTests.VerifiedInstallerUsesNormalizedFolderAndRecordsOnlyWhatWindowsReports',
+          'GitHubInstallDirectoryTests.UpdateNeverReplaysSavedOrNewDirectoryAndReinstallCannotMoveIt',
+          'GitHubInstallDirectoryTests.ApprovedFallbackNeverWaivesSignatureChecks',
+          'InstallDirectoryPolicyTests.WinGetUsesPreviewAsOneInstallArgumentWithoutRetargetingUpdates',
+          'InstallDirectoryPolicyTests.PopulatedOrReservedFoldersAreBlockedUntilAvailable',
+          'InstallDirectoryPolicyTests.RetryUsesTheNewRootOrRestoresTheOriginalLocationWhenDisabled',
+          'InstallDirectoryPolicyTests.ScoopAutoRetryChecksTheNewScopeWithoutRepeatingAnApprovedPrompt',
+          'InstallDirectoryPolicyTests.WaitsForAnActiveInventoryButNeverRetargetsAnExistingOrUnverifiedPackage',
+          'InstallDirectoryPolicyTests.ConcurrentInstallsCannotReserveNestedFolders',
+          'InstallDirectoryPolicyTests.ExplicitAdapterPathStillGetsCheckedAfterRootReset',
+          'GitHubInstallDirectoryTests.FolderPopulatedDuringDownloadPreventsLaunchEvenInCompatibleMode',
+          'SourceDirectoryAdapterTests.ChocolateyPassesOneNativeArgumentAndKeepsUnrelatedSettings',
+          'SourceDirectoryAdapterTests.ScoopBootstrapKeepsUserAndGlobalRootsSeparateAndIsNotOfferedOnceFound'
+        } else {
+          'InstallDirectorySettingsTests.SelectingAndResettingTheRootKeepsDownloadsAndModeIndependent',
+          'InstallDirectoryBundleTests.GuiAndIpcExportDetachedOptionsAndKeepExplicitVersions',
+          'InstallDirectoryBundleTests.LegacyPathsFollowThisDeviceWithoutChangingTheInputOrTheSecurityReport',
+          'InstallDirectoryBundleTests.IpcPreviewDetectsBothSidesOfConflictsAndNeverRegistersPackages',
+          'InstallDirectoryBundleTests.OnlyAnActiveExplicitLocationCanOverrideAnAlias',
+          'InstallDirectoryBundleTests.PreflightFlagsEveryOverlappingTargetButNotASiblingWithTheSamePrefix',
+          'InstallDirectoryBundleTests.PreflightRejectsPopulatedNewFoldersButLeavesReinstallsUpdatesAndScoopAlone',
+          'InstallDirectoryBundleTests.WithoutRootExplicitAdapterPathsStillConflictAndInactiveVersionsStayInactive',
+          'InstallDirectoryBundleTests.ChangingTheRootNeverActivatesAnInactiveVersion',
+          'InstallOptionsDialogTests.OnlyTheOriginalOperationCanProceed',
+          'InstallOptionsDialogTests.ChocolateyBrokerPreviewOnlyRejectsTheFolderInStrictMode',
+          'CLIHandlerTests.GenericCommandsCannotChangeLocalInstallPolicy',
+          'SettingsImportExportTests.ExportToFileJson_OmitsLocalInstallSettingsAndImportPreservesThem',
+          'IpcManagerSettingsApiTests.LocalInstallSettingsAreHiddenFromIpcButClearedByReset',
+          'GitHubSettingsPageTests.DiscoverKeepsResolvedRepositoryVisible',
+          'GitHubSettingsPageTests.EmptyOrRejectedPatKeepsErrorVisibleWithoutSavingCredentials',
+          'IpcManagerSettingsApiTests.LocalGitHubLoginSettingsAreNotAccessibleThroughIpc',
+          'SettingsImportExportTests.OrdinaryImportCannotWeakenInstallationChecksOrSelectACredential',
+          'SettingsImportExportTests.ResetSettingsPreservesLoginUntilExplicitSignOut'
+        }
+        $results = foreach ($file in Get-ChildItem "$env:RUNNER_TEMP/results-${{ matrix.shard }}" -Filter *.trx) {
+          ([xml](Get-Content $file.FullName -Raw)).TestRun.Results.UnitTestResult
+        }
+        foreach ($name in $required) {
+          $matchesForTest = @($results | Where-Object { $_.testName.Contains(".$name") })
+          if (!$matchesForTest.Count -or ($matchesForTest | Where-Object outcome -ne 'Passed')) {
+            throw "Missing, skipped or failed package regression test: $name"
+          }
+          Write-Host "$name : $($matchesForTest.Count) passed"
+        }
 
   test-linux-self-update:
     runs-on: ubuntu-latest

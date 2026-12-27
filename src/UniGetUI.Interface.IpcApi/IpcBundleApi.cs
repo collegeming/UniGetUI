@@ -1,18 +1,12 @@
-using System.Text.Json.Nodes;
-using UniGetUI.Core.Data;
 using UniGetUI.Core.SettingsEngine;
-using UniGetUI.Core.SettingsEngine.SecureSettings;
-using UniGetUI.Core.Tools;
 using UniGetUI.Interface.Enums;
 using UniGetUI.PackageEngine;
 using UniGetUI.PackageEngine.Classes.Manager.Classes;
-using UniGetUI.PackageEngine.Classes.Serializable;
 using UniGetUI.PackageEngine.Enums;
 using UniGetUI.PackageEngine.Interfaces;
 using UniGetUI.PackageEngine.Operations;
 using UniGetUI.PackageEngine.PackageClasses;
 using UniGetUI.PackageEngine.PackageLoader;
-using UniGetUI.PackageEngine.Serializable;
 
 namespace UniGetUI.Interface;
 
@@ -25,6 +19,10 @@ public sealed class IpcBundlePackageInfo
     public string? SelectedVersion { get; set; }
     public string? Scope { get; set; }
     public bool PreRelease { get; set; }
+    public string? VersionMode { get; set; }
+    public string? InstallFolderAlias { get; set; }
+    public string? TargetDirectory { get; set; }
+    public string? PreflightError { get; set; }
     public string Source { get; set; } = "";
     public string Manager { get; set; } = "";
     public bool IsCompatible { get; set; }
@@ -44,11 +42,14 @@ public sealed class IpcBundleImportRequest
     public string? Path { get; set; }
     public string? Format { get; set; }
     public bool Append { get; set; }
+    public bool? KeepAbsoluteDirectories { get; set; }
 }
 
 public sealed class IpcBundleExportRequest
 {
     public string? Path { get; set; }
+    public bool? KeepAbsoluteDirectories { get; set; }
+    public string? VersionMode { get; set; }
 }
 
 public sealed class IpcBundlePackageRequest
@@ -64,6 +65,7 @@ public sealed class IpcBundlePackageRequest
 
 public sealed class IpcBundleInstallRequest
 {
+    public bool PreviewOnly { get; set; }
     public bool? IncludeInstalled { get; set; }
     public bool? Elevated { get; set; }
     public bool? Interactive { get; set; }
@@ -146,12 +148,9 @@ public static class IpcBundleApi
         var format = ResolveImportFormat(request);
         var content = await ReadBundleContentAsync(request);
 
-        if (!request.Append)
-        {
-            loader.ClearPackages();
-        }
-
-        var (schemaVersion, report) = await AddFromBundleAsync(content, format);
+        var (schemaVersion, report) = await AddFromBundleAsync(
+            content, format, request.KeepAbsoluteDirectories, replaceExisting: !request.Append
+        );
         return new IpcBundleImportResult
         {
             Status = "success",
@@ -169,7 +168,7 @@ public static class IpcBundleApi
     {
         request ??= new IpcBundleExportRequest();
         var packages = GetLoader().Packages;
-        var content = await CreateBundleAsync(packages);
+        var content = await CreateBundleAsync(packages, request.KeepAbsoluteDirectories, request.VersionMode);
         var format = ResolveExportFormat(request.Path);
 
         if (!string.IsNullOrWhiteSpace(request.Path))
@@ -246,47 +245,29 @@ public static class IpcBundleApi
             request.IncludeInstalled ?? Settings.Get(Settings.K.InstallInstalledPackagesBundlesPage);
         List<IpcPackageOperationResult> results = [];
 
-        foreach (var package in packages)
+        var plan = await BundlePolicy.PreflightAsync(
+            packages, includeInstalled, request.Elevated, request.Interactive, request.SkipHash
+        );
+        foreach (var entry in plan)
         {
-            if (package is not ImportedPackage imported)
+            if (request.PreviewOnly || !entry.CanInstall)
             {
-                results.Add(
-                    new IpcPackageOperationResult
-                    {
-                        Status = "error",
-                        Command = "install-bundle",
-                        OperationStatus = "invalid",
-                        Message = "The bundle entry is incompatible and cannot be installed.",
-                        Package = IpcPackageApi.CreateIpcPackageInfo(package),
-                    }
-                );
+                results.Add(new IpcPackageOperationResult
+                {
+                    Status = entry.Error.Length > 0 ? "error" : "success",
+                    Command = "install-bundle",
+                    OperationStatus = entry.SkipInstalled ? "skipped" : entry.CanInstall ? "preview" : "invalid",
+                    Message = entry.SkipInstalled
+                        ? "The package is already installed and include-installed is disabled."
+                        : entry.CanInstall ? null : entry.Error,
+                    Package = IpcPackageApi.CreateIpcPackageInfo(entry.Package),
+                });
                 continue;
             }
 
-            if (!includeInstalled && package.Tag == PackageTag.AlreadyInstalled)
-            {
-                results.Add(
-                    new IpcPackageOperationResult
-                    {
-                        Status = "success",
-                        Command = "install-bundle",
-                        OperationStatus = "skipped",
-                        Message = "The package is already installed and include-installed is disabled.",
-                        Package = IpcPackageApi.CreateIpcPackageInfo(package),
-                    }
-                );
-                continue;
-            }
-
+            var imported = (ImportedPackage)entry.Package;
             var registeredPackage = await imported.RegisterAndGetPackageAsync();
-            var options = await imported.LoadOptionsForInstallationAsync(
-                registeredPackage,
-                elevated: request.Elevated,
-                interactive: request.Interactive,
-                noIntegrity: request.SkipHash
-            );
-
-            using var operation = new InstallPackageOperation(registeredPackage, options);
+            using var operation = new InstallPackageOperation(registeredPackage, entry.Options!);
             using (IpcOperationApi.BeginActivity())
                 await operation.MainThread();
             if (operation.Status == OperationStatus.Succeeded)
@@ -307,12 +288,10 @@ public static class IpcBundleApi
             Status = results.Any(result => result.Status == "error") ? "error" : "success",
             Command = "install-bundle",
             RequestedCount = packages.Count,
-            SucceededCount = results.Count(result =>
-                result.Status == "success" && result.OperationStatus != "skipped"
-            ),
+            SucceededCount = results.Count(result => result.OperationStatus == "succeeded"),
             FailedCount = results.Count(result => result.Status == "error"),
             SkippedCount = results.Count(result => result.OperationStatus == "skipped"),
-            Bundle = await BuildBundleInfoAsync(GetLoader().Packages),
+            Bundle = await BuildBundleInfoAsync(packages, plan),
             Results = results,
         };
     }
@@ -324,10 +303,21 @@ public static class IpcBundleApi
     }
 
     private static async Task<IpcBundleInfo> BuildBundleInfoAsync(
-        IReadOnlyList<IPackage> packages
+        IReadOnlyList<IPackage> packages,
+        IReadOnlyList<BundleInstallEntry>? plan = null
     )
     {
         var bundlePackages = await Task.WhenAll(packages.Select(ToBundlePackageInfoAsync));
+        if (plan is not null)
+        {
+            for (int i = 0; i < plan.Count; i++)
+            {
+                if (plan[i].TargetDirectory.Length > 0)
+                    bundlePackages[i].TargetDirectory = plan[i].TargetDirectory;
+                if (plan[i].Error.Length > 0)
+                    bundlePackages[i].PreflightError = plan[i].Error;
+            }
+        }
         var sortedPackages = bundlePackages
             .OrderBy(package => package.Manager, StringComparer.OrdinalIgnoreCase)
             .ThenBy(package => package.Id, StringComparer.OrdinalIgnoreCase)
@@ -359,6 +349,8 @@ public static class IpcBundleApi
                     ? null
                     : serialized.InstallationOptions.InstallationScope,
                 PreRelease = serialized.InstallationOptions.PreRelease,
+                VersionMode = serialized.InstallationOptions.BundleVersionMode,
+                InstallFolderAlias = serialized.InstallationOptions.InstallFolderAlias,
                 Source = imported.Source.AsString_DisplayName,
                 Manager = IpcManagerSettingsApi.GetPublicManagerId(imported.Manager),
                 IsCompatible = true,
@@ -377,7 +369,7 @@ public static class IpcBundleApi
                 Version = serialized.Version,
                 DisplayVersion = invalid.VersionString,
                 Source = invalid.SourceAsString,
-                Manager = IpcManagerSettingsApi.GetPublicManagerId(invalid.Manager),
+                Manager = IpcManagerSettingsApi.GetPublicManagerId(serialized.ManagerName),
                 IsCompatible = false,
                 IsInstalled = false,
                 IsUpgradable = false,
@@ -564,135 +556,28 @@ public static class IpcBundleApi
         };
     }
 
-    internal static async Task<string> CreateBundleAsync(IReadOnlyList<IPackage> unsortedPackages)
-    {
-        var exportableData = new SerializableBundle();
-        var packages = unsortedPackages.ToList();
-        packages.Sort((x, y) =>
-        {
-            if (x.Id != y.Id)
-            {
-                return string.Compare(x.Id, y.Id, StringComparison.Ordinal);
-            }
-
-            if (x.Name != y.Name)
-            {
-                return string.Compare(x.Name, y.Name, StringComparison.Ordinal);
-            }
-
-            return x.NormalizedVersion > y.NormalizedVersion ? -1 : 1;
-        });
-
-        foreach (var package in packages)
-        {
-            // Backups pass installed packages, which are plain packages rather than bundle entries
-            if (package is Package && !package.Source.IsVirtualManager)
-            {
-                exportableData.packages.Add(await package.AsSerializableAsync());
-            }
-            else
-            {
-                exportableData.incompatible_packages.Add(package.AsSerializable_Incompatible());
-            }
-        }
-
-        return exportableData.AsJsonString();
-    }
+    internal static Task<string> CreateBundleAsync(
+        IReadOnlyList<IPackage> unsortedPackages,
+        bool? keepAbsoluteDirectories = null,
+        string? versionMode = null
+    ) => BundlePolicy.ExportAsync(unsortedPackages, keepAbsoluteDirectories, versionMode);
 
     internal static async Task<(double SchemaVersion, BundleReport Report)> AddFromBundleAsync(
         string content,
-        BundleFormatType format
+        BundleFormatType format,
+        bool? keepAbsoluteDirectories = null,
+        bool replaceExisting = false
     )
     {
-        if (format == BundleFormatType.YAML)
-        {
-            content = await SerializationHelpers.YAML_to_JSON(content);
-        }
-        else if (format == BundleFormatType.XML)
-        {
-            content = await SerializationHelpers.XML_to_JSON(content);
-        }
-
-        var deserializedData = await Task.Run(() =>
-            new SerializableBundle(
-                JsonNode.Parse(content)
-                    ?? throw new InvalidOperationException("The bundle content could not be parsed.")
-            )
-        );
-
-        var report = new BundleReport { IsEmpty = true };
-        bool allowCliArguments = BundleImportFilter.CliArgumentsAllowed();
-        bool allowPrePostCommands = BundleImportFilter.PrePostCommandsAllowed();
-
-        List<IPackage> packages = [];
-        foreach (var package in deserializedData.packages)
-        {
-            var manager = IpcManagerSettingsApi.ResolveImportedManager(package.ManagerName);
-            var (sourceName, sourceStatus) = BundleImportFilter.ClassifySource(
-                manager,
-                package.Source
-            );
-            package.InstallationOptions = BundleImportFilter.Apply(
-                ref report,
-                new BundleReportSubject(
-                    package.Id,
-                    package.Name,
-                    manager?.DisplayName ?? package.ManagerName,
-                    sourceName
-                ),
-                package.InstallationOptions,
-                allowCliArguments,
-                allowPrePostCommands,
-                manager?.CommandLineIsShellInterpreted ?? false,
-                sourceName,
-                sourceStatus
-            );
-            packages.Add(DeserializePackage(package));
-        }
-
-        foreach (var incompatiblePackage in deserializedData.incompatible_packages)
-        {
-            packages.Add(new InvalidImportedPackage(
-                incompatiblePackage,
-                InvalidImportedPackage.ResolveSource(incompatiblePackage, PEInterface.Managers)
-            ));
-        }
-
+        var bundle = await BundlePolicy.ParseAsync(content, format);
+        var (packages, report) = BundlePolicy.Import(bundle, PEInterface.Managers, keepAbsoluteDirectories);
         BundleImportFilter.LogReport(report, "IPC bundle import");
 
-        await GetLoader().AddPackagesAsync(packages);
-        return (deserializedData.export_version, report);
-    }
-
-    private static IPackage DeserializePackage(SerializablePackage raw)
-    {
-        IPackageManager? manager = IpcManagerSettingsApi.ResolveImportedManager(raw.ManagerName);
-
-        IManagerSource? source;
-        if (manager?.Capabilities.SupportsCustomSources == true)
-        {
-            if (raw.Source.Contains(": "))
-            {
-                raw.Source = raw.Source.Split(": ")[^1];
-            }
-
-            source = manager.SourcesHelper?.Factory.GetSourceIfExists(raw.Source);
-        }
-        else
-        {
-            source = manager?.DefaultSource;
-        }
-
-        if (manager is null || source is null)
-        {
-            SerializableIncompatiblePackage invalid = raw.GetInvalidEquivalent();
-            return new InvalidImportedPackage(
-                invalid,
-                InvalidImportedPackage.ResolveSource(invalid, PEInterface.Managers)
-            );
-        }
-
-        return new ImportedPackage(raw, manager, source);
+        var loader = GetLoader();
+        if (replaceExisting)
+            loader.ClearPackages();
+        await loader.AddPackagesAsync(packages);
+        return (bundle.export_version, report);
     }
 
     private static IReadOnlyList<IpcBundleSecurityEntry> FlattenReport(BundleReport report)

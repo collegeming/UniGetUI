@@ -21,7 +21,23 @@ public partial class Settings
         "CurrentSessionToken",
         "PendingDesktopShortcuts.json",
         "PendingStartMenuShortcuts.json",
+        "GitHubAllowUnsigned",
+        "GitHubAllowUnverifiedDownloads",
     ];
+
+    // Import cannot relocate installations or select executable argument rules on this machine.
+    private static readonly HashSet<string> _localInstallSettings = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "DefaultPackageInstallRoot", "PackageInstallLocationMode", "PackageInstallRules",
+        "DefaultPackageInstallRoot.json", "PackageInstallLocationMode.json", "PackageInstallRules.json",
+    };
+
+    // An imported configuration must not select a local credential or OAuth application.
+    private static readonly HashSet<string> _localLoginSettings = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "GitHubAuthMode", "GitHubAuthLogin", "GitHubOAuthClientId",
+        "GitHubAuthMode.json", "GitHubAuthLogin.json", "GitHubOAuthClientId.json",
+    };
 
     private static readonly StringComparison _pathComparison = OperatingSystem.IsWindows()
         ? StringComparison.OrdinalIgnoreCase
@@ -98,7 +114,9 @@ public partial class Settings
         )
         {
             if (
-                _nonPortableSettings.Contains(
+                _localLoginSettings.Contains(Path.GetFileName(entry))
+                || _localInstallSettings.Contains(Path.GetFileName(entry))
+                || _nonPortableSettings.Contains(
                     Path.GetFileName(entry),
                     StringComparer.OrdinalIgnoreCase
                 )
@@ -129,7 +147,8 @@ public partial class Settings
         if (key.AsSpan().IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
             return false;
 
-        if (_nonPortableSettings.Contains(key, StringComparer.OrdinalIgnoreCase))
+        if (_localLoginSettings.Contains(key) || _localInstallSettings.Contains(key)
+            || _nonPortableSettings.Contains(key, StringComparer.OrdinalIgnoreCase))
             return false;
 
         if (!_importableSettingNames.Value.Contains(key))
@@ -174,7 +193,7 @@ public partial class Settings
             SettingsJson.DeserializeStringDictionary(jsonContent)
             ?? throw new JsonException("The settings document must contain a JSON object.");
 
-        ResetSettings();
+        ResetSettings(preserveInstallSettings: true);
         int failedWrites = 0;
         foreach (KeyValuePair<string, string> entry in settings)
         {
@@ -209,7 +228,9 @@ public partial class Settings
         Logger.Info("Settings successfully imported from string content.");
     }
 
-    public static void ResetSettings()
+    public static void ResetSettings() => ResetSettings(preserveInstallSettings: false);
+
+    private static void ResetSettings(bool preserveInstallSettings)
     {
         booleanSettings.Clear();
         valueSettings.Clear();
@@ -229,6 +250,11 @@ public partial class Settings
                         StringComparison.OrdinalIgnoreCase
                     )
                 )
+                    continue;
+
+                // Reset preferences, not the metadata that connects sign-out to the credential store.
+                if (_localLoginSettings.Contains(Path.GetFileName(entry))
+                    || (preserveInstallSettings && _localInstallSettings.Contains(Path.GetFileName(entry))))
                     continue;
 
                 File.Delete(entry);

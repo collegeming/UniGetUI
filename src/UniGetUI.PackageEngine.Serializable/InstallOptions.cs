@@ -26,6 +26,8 @@ namespace UniGetUI.PackageEngine.Serializable
         private const string ARCH = "Architecture";
         private const string SCOPE = "InstallationScope";
         private const string LOCATION = "CustomInstallLocation";
+        private const string INSTALL_FOLDER_ALIAS = "InstallFolderAlias";
+        private const string BUNDLE_VERSION_MODE = "BundleVersionMode";
         private const string VERSION = "Version";
         private const string PRE_INST_CMD = "PreInstallCommand";
         private const string POST_INST_CMD = "PostInstallCommand";
@@ -77,6 +79,8 @@ namespace UniGetUI.PackageEngine.Serializable
             ARCH,
             SCOPE,
             LOCATION,
+            INSTALL_FOLDER_ALIAS,
+            BUNDLE_VERSION_MODE,
             VERSION,
             PRE_INST_CMD,
             POST_INST_CMD,
@@ -190,6 +194,16 @@ namespace UniGetUI.PackageEngine.Serializable
         {
             get => _strVal[SCOPE];
             set => _strVal[SCOPE] = value;
+        }
+        public string InstallFolderAlias
+        {
+            get => _strVal[INSTALL_FOLDER_ALIAS];
+            set => _strVal[INSTALL_FOLDER_ALIAS] = value;
+        }
+        public string BundleVersionMode
+        {
+            get => _strVal[BUNDLE_VERSION_MODE];
+            set => _strVal[BUNDLE_VERSION_MODE] = value;
         }
         public string CustomInstallLocation
         {

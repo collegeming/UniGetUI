@@ -727,6 +727,7 @@ public static class IpcPackageApi
         if (!string.IsNullOrWhiteSpace(request.InstallLocation))
         {
             options.CustomInstallLocation = request.InstallLocation;
+            options.CustomInstallLocationIsExplicit = true;
         }
     }
 

@@ -35,6 +35,7 @@
                 <Button x:Name="ProceedButton"
                         Grid.Column="1"
                         Content="{Binding ProceedButtonLabel}"
+                        IsVisible="{Binding HasOperation}"
                         Padding="12,5" CornerRadius="4"
                         Command="{Binding ProceedCommand}"/>
             </Grid>

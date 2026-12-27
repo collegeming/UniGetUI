@@ -22,6 +22,8 @@ using UniGetUI.Core.Data;
 using UniGetUI.Core.Logging;
 using UniGetUI.Interface.Enums;
 using UniGetUI.PackageEngine;
+using UniGetUI.PackageEngine.PackageClasses;
+using UniGetUI.Core.Tools;
 using CoreSettings = global::UniGetUI.Core.SettingsEngine.Settings;
 
 namespace UniGetUI.Avalonia;
@@ -178,6 +180,25 @@ public partial class App : Application
         PEInterface.LoadLoaders();
         var mainWindow = new MainWindow();
         desktop.MainWindow = mainWindow;
+        InstallDirectoryPolicy.ConfirmFallback = (message, token) => Dispatcher.UIThread.InvokeAsync(async () =>
+        {
+            if (!mainWindow.IsVisible || mainWindow.IsQuitting || token.IsCancellationRequested)
+                return false;
+            var dialog = new ImmersiveConfirmationDialog(
+                CoreTools.Translate("Installation root folder"),
+                new TextBlock { Text = message, TextWrapping = global::Avalonia.Media.TextWrapping.Wrap },
+                CoreTools.Translate("Continue"), CoreTools.Translate("Cancel"))
+            {
+                MaxWidth = 560,
+                FocusPrimaryButton = false,
+            };
+            using var registration = token.Register(() => Dispatcher.UIThread.Post(() =>
+            {
+                if (dialog.IsVisible) dialog.Close();
+            }));
+            await dialog.ShowDialog(mainWindow);
+            return !token.IsCancellationRequested && dialog.Result is true;
+        });
         AvaloniaAppHost.SecondaryInstanceArgsReceived += args =>
             HandleSecondaryInstanceArgs(mainWindow, args);
 

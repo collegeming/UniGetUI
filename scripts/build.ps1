@@ -121,6 +121,8 @@ if ($PdbsToRemove.Count -gt 0) {
     Write-Host ("Removed {0} oversized PDBs above {1:N2} MiB ({2:N2} MiB total)." -f $PdbsToRemove.Count, ($MaxShippedPdbSizeBytes / 1MB), ($RemovedPdbBytes / 1MB))
 }
 
+& (Join-Path $PSScriptRoot "check-windows-publish.ps1") -Path $BinDir
+
 # --- Package output ---
 if (Test-Path $OutputPath) { Remove-Item $OutputPath -Recurse -Force }
 New-Item $OutputPath -ItemType Directory | Out-Null

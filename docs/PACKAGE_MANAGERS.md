@@ -514,3 +514,78 @@ Install `flatpak` and add Flathub following <https://flathub.org/setup>. UniGetU
 `PATH`, in `/usr/bin` or in `/usr/local/bin`.
 
 Check: `flatpak --version`
+
+## Install packages by source (Windows)
+
+In **Settings**, search for **Install packages by source** and choose a local installation root.
+Use a folder writable only by you and administrators. The permission warning does not change access rights.
+Reset the root to stop applying it to new installations. This setting does not move installed software,
+redirect installer downloads or change the root of an existing Scoop installation.
+
+| Source | Example with `E:\SoftWare` | When the installer receives a folder |
+| --- | --- | --- |
+| WinGet | `E:\SoftWare\WinGet\Git` | UniGetUI passes `--location` for a new installation. The installer can ignore it. |
+| GitHub Releases | `E:\SoftWare\GitHub\Example` | Inno Setup and NSIS support directory switches. MSI requires a local rule naming the product's directory property. |
+| Chocolatey | `E:\SoftWare\Chocolatey\Example` | A local rule must match the exact package that forwards the installer arguments. The Chocolatey package cache does not prove where the application was installed. |
+| Scoop | `E:\SoftWare\Scoop\apps\jq` | Configure the root before installing Scoop. Global packages use `ScoopGlobal\apps`. Scoop owns the layout. |
+
+An explicit installation path takes priority over a folder alias. An alias is a single folder name,
+not a path. It takes priority over the package manager's default path. Without either override or a
+manager default, UniGetUI uses the package name under the source folder. Choose a different alias if
+two packages would share a folder. Do not use a populated folder for a new installation.
+
+**Ask** requests permission to use the installer default when UniGetUI knows it cannot set a folder.
+Without a prompt, the operation stops. **Compatible** permits that fallback; **Strict** refuses it.
+Strict mode cannot force a third-party installer to honor an accepted argument. Check the operation
+result for the actual path or a notice that the path could not be verified.
+
+**Trusted local install rules** accepts one mapping per line. For example, `github/owner/repo=msi:INSTALLFOLDER`
+selects the `INSTALLFOLDER` property. `chocolatey/example.install=inno` selects the Inno Setup switch.
+Check the vendor's documentation first. The accepted values are `inno`, `nsis` and `msi:` followed by
+`INSTALLDIR`, `INSTALLFOLDER`, `APPLICATIONFOLDER`, `APPDIR` or `TARGETDIR`. Rules do not grant permission
+to run an unsigned installer. Set the root, fallback mode and rules separately on each device.
+
+### Restore a bundle on another PC
+
+Save a `.ubundle` with **Keep absolute installation paths** unchecked. For WinGet, GitHub and Chocolatey,
+this converts explicit paths to folder names. Choose **Keep package version settings**, **Latest stable version**
+or **Pin current version**. Pinning uses the version recorded for the package, not a different version
+in its installation options. A row marked **Latest** has no version to pin. The manager must still offer
+the requested version. GitHub shows up to 50 recent releases in the picker and checks up to 200 releases
+for a pinned version. A missing or ambiguous tag stops installation; it never silently selects the latest version.
+
+On the destination PC, set the local root and enable the managers and sources in the bundle. Open the
+bundle, select the packages and review the target folders before installing. Fix missing sources and
+conflicting aliases before retrying skipped entries. A bundle contains instructions, not installers or
+GitHub credentials. Use a build with the GitHub manager on both PCs. Standalone PowerShell exports
+cannot reproduce the local directory policy or install GitHub Releases packages.
+
+## GitHub
+
+On Windows, search **Discover Packages** for `owner/repo` or `https://github.com/owner/repo`.
+A keyword search lists repositories, including some that do not publish Windows installers.
+Check the repository owner and installer in the package details before installing.
+
+Public repositories do not require sign-in. GitHub normally allows 60 unauthenticated REST API
+requests per hour per IP address and 5,000 authenticated requests per hour per user. Search has
+separate limits. In the GitHub Releases settings you can:
+
+- Use the current GitHub CLI account after running `gh auth login`. Signing out of UniGetUI does not sign you out of `gh`.
+- Enter a personal access token. Use the minimum permissions needed to read the repository.
+- Use a device code if the build has a GitHub OAuth client ID. For a custom build, enable device flow on your OAuth app and set `UNIGETUI_GITHUB_OAUTH_CLIENT_ID` to its **client ID** before starting UniGetUI. Do not enter a client secret.
+
+UniGetUI stores personal and device-flow tokens in Windows Credential Manager. It sends API credentials
+only to `api.github.com`, not to installer download hosts. Resetting or importing preferences keeps your
+GitHub login. Use **Sign out** on the GitHub Releases settings page to disconnect the account.
+
+**Installation requirements.** The release must contain a compatible `.msi` or `.exe` with a valid
+Authenticode signature. UniGetUI verifies the SHA-256 digest from GitHub or a checksum file in the
+same release. Installation stops if verification fails or the [installer engine](WINDOWS_INSTALLER_FEEDS.md)
+cannot determine silent install arguments. ZIP archives are not supported.
+
+**Updates and removal.** UniGetUI records the selected installer and the Windows uninstall entry.
+Updates must match the installed variant and do not uninstall the current version first. If a
+release includes several products, `GitHubAssetOverrides` accepts one `owner/repo=pattern` per line
+(for example, `owner/repo=App-Desktop-*-x64.msi`). A pattern cannot switch the installed product.
+If UniGetUI cannot identify a unique uninstall entry, check the publisher and version in
+**Windows Settings > Apps > Installed apps** before removing the application manually.

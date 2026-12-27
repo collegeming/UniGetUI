@@ -39,6 +39,13 @@ namespace UniGetUI.PackageEngine.PackageClasses
                 try
                 {
                     var exported = pkg.installation_options.Copy();
+                    // A standalone script has no target-machine root, preflight or confirmation UI.
+                    if (exported.InstallFolderAlias.Length != 0
+                        || (InstallDirectoryPolicy.Root.Length != 0 && (InstallDirectoryPolicy.Supports(pkg.Manager.Id) || pkg.Manager is IScoopInstallRoot)))
+                    {
+                        unsupported.Add(Describe(pkg));
+                        continue;
+                    }
                     exported.CustomInstallLocation = InstallOptionsFactory.ExpandPackagePlaceholders(
                         exported.CustomInstallLocation,
                         pkg

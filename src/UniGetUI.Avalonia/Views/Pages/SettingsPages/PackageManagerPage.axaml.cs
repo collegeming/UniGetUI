@@ -11,7 +11,6 @@ using UniGetUI.Avalonia.ViewModels.Pages.SettingsPages;
 using UniGetUI.Avalonia.Views.Controls;
 using UniGetUI.Avalonia.Views.Controls.Settings;
 using UniGetUI.Avalonia.Views.DialogPages;
-using UniGetUI.Core.Logging;
 using UniGetUI.Core.SettingsEngine.SecureSettings;
 using UniGetUI.Core.Tools;
 using UniGetUI.Interface.Enums;
@@ -22,12 +21,30 @@ using UniGetUI.PackageEngine.Managers.VcpkgManager;
 using CoreSettings = UniGetUI.Core.SettingsEngine.Settings;
 using CornerRadius = global::Avalonia.CornerRadius;
 using Thickness = global::Avalonia.Thickness;
+#if WINDOWS
+using UniGetUI.PackageEngine.Managers.GitHubManager.Internal;
+using GitHubReleasesAuth = UniGetUI.PackageEngine.Managers.GitHubManager.Internal.GitHubAuthService;
+#endif
 
 namespace UniGetUI.Avalonia.Views.Pages.SettingsPages;
 
-public sealed partial class PackageManagerPage : UserControl, ISettingsPage
+public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAsyncLeaveGuard
 {
     private PackageManagerViewModel ViewModel => (PackageManagerViewModel)DataContext!;
+#if WINDOWS
+    private Action? _stopGitHubSignIn;
+#endif
+
+    bool IAsyncLeaveGuard.HasUnsavedWork => false;
+
+    Task<bool> IAsyncLeaveGuard.CanLeaveAsync(PageLeaveReason reason, CancellationToken cancellationToken)
+    {
+#if WINDOWS
+        // Navigation transitions can keep the outgoing page attached while it slides away.
+        _stopGitHubSignIn?.Invoke();
+#endif
+        return Task.FromResult(true);
+    }
 
     public bool CanGoBack => true;
     public string ShortTitle => ViewModel.PageTitle;
@@ -244,6 +261,15 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage
 
     private void BuildExecutableCards(IPackageManager manager)
     {
+#if WINDOWS
+        if (manager.Name == "GitHub")
+        {
+            // The REST manager has no user-selectable executable.
+            ExecutableHolder.IsVisible = PathHolder.IsVisible = false;
+            StatusBar.CornerRadius = new CornerRadius(8);
+            return;
+        }
+#endif
         // ── Executable picker card
         bool customPathsAllowed = SecureSettings.Get(SecureSettings.K.AllowCustomManagerPaths);
         var execGrid = new Grid
@@ -584,6 +610,15 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage
                 ExtraControls.Children.Add(BuildPythonEnvironmentsCard());
                 break;
 
+#if WINDOWS
+            case "GitHub":
+                disableNotifsCard.CornerRadius = new CornerRadius(8, 8, 0, 0);
+                disableNotifsCard.BorderThickness = new Thickness(1, 1, 1, 0);
+                ExtraControls.Children.Add(disableNotifsCard);
+                ExtraControls.Children.Add(BuildGitHubAuthCard());
+                break;
+#endif
+
             case "vcpkg":
                 disableNotifsCard.CornerRadius = new CornerRadius(8, 8, 0, 0);
                 disableNotifsCard.BorderThickness = new Thickness(1, 1, 1, 0);
@@ -610,6 +645,269 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage
                 break;
         }
     }
+
+#if WINDOWS
+    private SettingsCard BuildGitHubAuthCard()
+    {
+        CancellationTokenSource? active = null;
+        int statusVersion = 0;
+        bool deviceConfigured = GitHubReleasesAuth.GetOAuthClientIdOrNull() is not null;
+        var status = new TextBlock { Name = "GitHubAuthStatus", TextWrapping = TextWrapping.Wrap, FontSize = 13 };
+        var error = new TextBlock
+        {
+            Name = "GitHubAuthError",
+            TextWrapping = TextWrapping.Wrap,
+            FontWeight = FontWeight.SemiBold,
+            Classes = { "setting-warning-text" },
+            IsVisible = false,
+        };
+        AutomationProperties.SetLiveSetting(error, AutomationLiveSetting.Polite);
+        var detail = new TextBlock
+        {
+            Text = deviceConfigured
+                ? CoreTools.Translate("Signing in is optional. Tokens are only sent to api.github.com.")
+                : CoreTools.Translate("Device sign-in requires a GitHub OAuth app with device flow enabled. Set GitHubOAuthClientId or the UNIGETUI_GITHUB_OAUTH_CLIENT_ID environment variable, or use GitHub CLI or a personal access token."),
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 12,
+            Opacity = 0.8,
+        };
+        var codeText = new TextBlock
+        {
+            Name = "GitHubDeviceCode",
+            IsVisible = false,
+            FontSize = 22,
+            FontWeight = FontWeight.SemiBold,
+            TextWrapping = TextWrapping.Wrap,
+        };
+        var deviceHint = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var deviceLink = new HyperlinkButton { Content = deviceHint, Padding = new Thickness(0) };
+        var devicePanel = new StackPanel { Spacing = 4, IsVisible = false, Children = { codeText, deviceLink } };
+
+        static Button ActionButton(string name, string label) => new()
+        {
+            Name = name,
+            Content = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap },
+            [AutomationProperties.NameProperty] = label,
+            HorizontalAlignment = HorizontalAlignment.Left,
+        };
+
+        var signInDevice = ActionButton("GitHubDeviceSignIn", CoreTools.Translate("Sign in with GitHub"));
+        var signInGh = ActionButton("GitHubCliSignIn", CoreTools.Translate("Use GitHub CLI login"));
+        var signOut = ActionButton("GitHubSignOut", CoreTools.Translate("Sign out"));
+        var cancel = ActionButton("GitHubCancelSignIn", CoreTools.Translate("Cancel"));
+        var buttonRow = new WrapPanel
+        {
+            ItemSpacing = 8,
+            LineSpacing = 6,
+            Children = { signInDevice, signInGh, signOut, cancel },
+        };
+        var patLabel = new TextBlock
+        {
+            Text = CoreTools.Translate("Personal access token (optional; public data needs no scopes)"),
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 12,
+            Opacity = 0.8,
+        };
+        var patBox = new TextBox
+        {
+            Name = "GitHubPatInput",
+            PasswordChar = '•',
+            IsUndoEnabled = false,
+            PlaceholderText = CoreTools.Translate("Paste a personal access token"),
+        };
+        AutomationProperties.SetName(patBox, patBox.PlaceholderText!);
+        var signInPat = ActionButton("GitHubPatSignIn", CoreTools.Translate("Sign in with token"));
+        var content = new StackPanel
+        {
+            Margin = new Thickness(0, 6, 0, 4),
+            Spacing = 8,
+            Children = { status, error, detail, buttonRow, devicePanel, patLabel, patBox, signInPat },
+        };
+
+        void ShowError(string? message)
+        {
+            error.Text = message;
+            error.IsVisible = !string.IsNullOrEmpty(message);
+        }
+
+        void UpdateButtons()
+        {
+            bool busy = active is not null;
+            signInDevice.IsEnabled = !busy && deviceConfigured;
+            signInGh.IsEnabled = signInPat.IsEnabled = patBox.IsEnabled = !busy;
+            signOut.IsEnabled = GitHubReleasesAuth.GetConfiguredMode() != GitHubAuthMode.Anonymous;
+            cancel.IsVisible = busy;
+        }
+
+        async Task RefreshStatusAsync()
+        {
+            int version = ++statusVersion;
+            GitHubAuthMode mode = GitHubReleasesAuth.GetConfiguredMode();
+            UpdateButtons();
+            if (mode == GitHubAuthMode.Anonymous)
+            {
+                status.Text = CoreTools.Translate("Not signed in. GitHub allows 60 anonymous API requests per hour.");
+                return;
+            }
+
+            if (mode == GitHubAuthMode.GhCli)
+            {
+                status.Text = CoreTools.Translate("Configured to use the current GitHub CLI account.");
+                return;
+            }
+
+            status.Text = CoreTools.Translate("Please wait...");
+            bool available = await Task.Run(() => GitHubReleasesAuth.ResolveToken() is not null);
+            if (version != statusVersion) return;
+            string? login = GitHubReleasesAuth.GetStoredLogin();
+            status.Text = available
+                ? CoreTools.Translate("Signed in as @{0} ({1}). GitHub allows 5,000 authenticated API requests per hour.",
+                    string.IsNullOrWhiteSpace(login) ? CoreTools.Translate("unknown user") : login, mode)
+                : CoreTools.Translate("GitHub credentials are unavailable. Sign in again or sign out to use anonymous access.");
+        }
+
+        void ClearDeviceCode()
+        {
+            devicePanel.IsVisible = codeText.IsVisible = false;
+            codeText.Text = deviceHint.Text = null;
+            deviceLink.NavigateUri = null;
+        }
+
+        void StopSignIn()
+        {
+            ++statusVersion;
+            var pending = active;
+            active = null;
+            pending?.Cancel();
+            ClearDeviceCode();
+            patBox.Text = string.Empty;
+            ShowError(null);
+            UpdateButtons();
+        }
+
+        async Task SignInAsync(Func<CancellationToken, Task<string?>> signIn)
+        {
+            if (active is not null || !ExtraControls.IsEnabled) return;
+            using var request = new CancellationTokenSource();
+            active = request;
+            ShowError(null);
+            UpdateButtons();
+            string? failure;
+            try
+            {
+                failure = await signIn(request.Token);
+            }
+            catch (Exception ex)
+            {
+                failure = GitHubReleasesAuth.DescribeSignInFailure(ex);
+            }
+
+            // Only the owner may end this attempt or update a page that has been reattached.
+            if (active != request) return;
+            active = null;
+            ClearDeviceCode();
+            ShowError(failure);
+            if (failure is null)
+                _ = ViewModel.ReloadManagerCommand.ExecuteAsync(null);
+            await RefreshStatusAsync();
+        }
+
+        async Task<string?> SignInWithDeviceAsync(CancellationToken ct)
+        {
+            GitHubDeviceCode code = await GitHubReleasesAuth.Default.StartDeviceFlowAsync(ct);
+            ct.ThrowIfCancellationRequested();
+            string expired = CoreTools.Translate("The device code expired. Start sign-in again.");
+            if (code.ExpiresIn <= 0) return expired;
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromSeconds(code.ExpiresIn));
+            codeText.Text = code.UserCode;
+            deviceHint.Text = CoreTools.Translate("Open {0} and enter the code above to authorize UniGetUI.", code.VerificationUri);
+            deviceLink.NavigateUri = code.VerificationUri;
+            devicePanel.IsVisible = codeText.IsVisible = true;
+            try
+            {
+                while (true)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(Math.Max(1, code.Interval)), deadline.Token);
+                    var result = await GitHubReleasesAuth.Default.PollDeviceFlowAsync(code, deadline.Token);
+                    switch (result.Status)
+                    {
+                        case GitHubDevicePollStatus.Success:
+                            return null;
+                        case GitHubDevicePollStatus.Pending:
+                            continue;
+                        case GitHubDevicePollStatus.SlowDown:
+                            code = code with { Interval = result.NewInterval ?? code.Interval + 5 };
+                            continue;
+                        case GitHubDevicePollStatus.Denied:
+                            return CoreTools.Translate("GitHub authorization was denied.");
+                        case GitHubDevicePollStatus.Expired:
+                            return expired;
+                        default:
+                            return result.Error == GitHubReleasesAuth.StorageError
+                                ? CoreTools.Translate(GitHubReleasesAuth.StorageError)
+                                : CoreTools.Translate("GitHub sign-in failed.");
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested && deadline.IsCancellationRequested)
+            {
+                return expired;
+            }
+        }
+
+        signInDevice.Click += async (_, _) =>
+        {
+            if (deviceConfigured) await SignInAsync(SignInWithDeviceAsync);
+        };
+        signInGh.Click += async (_, _) => await SignInAsync(async ct =>
+            await GitHubReleasesAuth.Default.LoginWithGhCliAsync(ct) is null
+                ? CoreTools.Translate("GitHub CLI is not installed, not signed in, or its token could not be validated.")
+                : null);
+        signInPat.Click += async (_, _) => await SignInAsync(async ct =>
+        {
+            string token = patBox.Text?.Trim() ?? string.Empty;
+            patBox.Text = string.Empty;
+            if (token.Length == 0)
+                return CoreTools.Translate("Paste a GitHub personal access token first.");
+            await GitHubReleasesAuth.Default.LoginWithPatAsync(token, ct);
+            return null;
+        });
+        cancel.Click += async (_, _) =>
+        {
+            StopSignIn();
+            ShowError(CoreTools.Translate("GitHub sign-in was canceled."));
+            await RefreshStatusAsync();
+        };
+        signOut.Click += async (_, _) =>
+        {
+            StopSignIn();
+            if (GitHubReleasesAuth.Logout())
+                _ = ViewModel.ReloadManagerCommand.ExecuteAsync(null);
+            else
+                ShowError(CoreTools.Translate("GitHub sign-out failed. Check your credential store and try again."));
+            await RefreshStatusAsync();
+        };
+
+        _stopGitHubSignIn = StopSignIn;
+        DetachedFromVisualTree += (_, _) => StopSignIn();
+        AttachedToVisualTree += async (_, _) => await RefreshStatusAsync();
+        EnableManager.StateChanged += async (_, _) =>
+        {
+            if (ExtraControls.IsEnabled) await RefreshStatusAsync();
+            else StopSignIn();
+        };
+        UpdateButtons();
+
+        return new SettingsCard
+        {
+            Header = CoreTools.Translate("GitHub sign-in"),
+            Description = content,
+            CornerRadius = new CornerRadius(0, 0, 8, 8),
+            BorderThickness = new Thickness(1, 0, 1, 1),
+        };
+    }
+#endif
 
     private SettingsCard BuildPythonEnvironmentsCard()
     {

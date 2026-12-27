@@ -212,6 +212,24 @@ public sealed class CLIHandlerTests : IDisposable
         Assert.Equal("before-export", exported[Settings.ResolveKey(Settings.K.FreshValue)]);
     }
 
+    [Theory]
+    [InlineData(Settings.K.DefaultPackageInstallRoot)]
+    [InlineData(Settings.K.PackageInstallLocationMode)]
+    [InlineData(Settings.K.PackageInstallRules)]
+    public void GenericCommandsCannotChangeLocalInstallPolicy(Settings.K key)
+    {
+        Settings.SetValue(key, "original");
+        var codes = SharedPreUiCommandDispatcher.WindowsCliExitCodes;
+        string name = key.ToString();
+        Assert.Equal(codes.UnknownSettingsKey, SharedPreUiCommandDispatcher.EnableSetting(
+            ["unigetui", SharedPreUiCommandDispatcher.EnableSettingArgument, name], codes));
+        Assert.Equal(codes.UnknownSettingsKey, SharedPreUiCommandDispatcher.DisableSetting(
+            ["unigetui", SharedPreUiCommandDispatcher.DisableSettingArgument, name], codes));
+        Assert.Equal(codes.UnknownSettingsKey, SharedPreUiCommandDispatcher.SetSettingValue(
+            ["unigetui", SharedPreUiCommandDispatcher.SetSettingValueArgument, name, "replacement"], codes));
+        Assert.Equal("original", Settings.GetValue(key));
+    }
+
     [Fact]
     public void EnableDisableAndSetValue_MutateSettings()
     {

@@ -163,6 +163,12 @@ public static class IpcManagerSettingsApi
     [
         Settings.K.CurrentSessionToken,
         Settings.K.TelemetryClientToken,
+        Settings.K.DefaultPackageInstallRoot,
+        Settings.K.PackageInstallLocationMode,
+        Settings.K.PackageInstallRules,
+        Settings.K.GitHubAuthLogin,
+        Settings.K.GitHubAuthMode,
+        Settings.K.GitHubOAuthClientId,
     ];
 
     public static IReadOnlyList<IpcManagerInfo> ListManagers()

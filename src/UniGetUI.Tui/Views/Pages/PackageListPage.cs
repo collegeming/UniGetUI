@@ -16,6 +16,7 @@ using UniGetUI.Interface.Enums;
 using UniGetUI.PackageEngine.Enums;
 using UniGetUI.PackageEngine.Interfaces;
 using UniGetUI.PackageEngine.ManagerClasses.Manager;
+using UniGetUI.PackageEngine.Operations;
 using UniGetUI.PackageEngine.PackageClasses;
 using UniGetUI.PackageEngine.PackageLoader;
 using UniGetUI.Tui.Infrastructure;
@@ -1318,7 +1319,9 @@ internal sealed class PackageListPage : UserControl, ITuiPage
         }
 
         int n = await TuiBundleService.InstallAsync(targets, elevated, interactive, skipHash);
-        AfterEnqueue(n, CoreTools.Translate("Install"));
+        // A dismissed preview or a rejected plan is not a queue conflict.
+        if (n > 0 || targets.All(p => PackageOperation.HasPendingOperation(p, OperationType.Install)))
+            AfterEnqueue(n, CoreTools.Translate("Install"));
     }
 
     private void AfterEnqueue(int count, string verb)

@@ -123,6 +123,102 @@ internal sealed class OtherPagesE2ETests : TuiE2ETestBase
     }
 
     [Test]
+    public async Task Bundles_MixedPreviewSkipsConflictsAndMissingSourcesBeforeRegistration()
+    {
+        if (!OperatingSystem.IsWindows()) NAssert.Ignore("Installation roots are Windows-only.");
+        await ResetAsync(TuiPageIds.Bundles);
+        string previousRoot = Settings.GetValue(Settings.K.DefaultPackageInstallRoot);
+        string root = Path.Join(FakeDataSetUp.Sandbox, "BundleRoot");
+        const string oldPath = @"D:\Old\Shared";
+        SerializablePackage Row(string id, string source = "winget") => new()
+        {
+            Id = id, Name = id, ManagerName = "Winget", Source = source, Version = "1.0",
+            InstallationOptions = new InstallOptions { OverridesNextLevelOpts = true, CustomInstallLocation = oldPath },
+        };
+        var bundle = new SerializableBundle
+        {
+            packages = [Row("Bundle.First"), Row("Bundle.Second"), Row("Bundle.Missing", "removed-source"),
+                new SerializablePackage { Id = "northwind-plot", Name = "northwind-plot", ManagerName = "Pip", Source = "pypi", Version = "3.9.2" }],
+        };
+        try
+        {
+            Settings.SetValue(Settings.K.DefaultPackageInstallRoot, root);
+            bool reviewed = false;
+            var result = await (await OnUi(() => TuiBundleService.AddFromStringAsync(bundle.AsJsonString(), BundleFormatType.JSON,
+                report =>
+                {
+                    reviewed = report.Contents.Values.SelectMany(p => p.Entries).Any(e => e.Value == oldPath);
+                    return Task.FromResult(true);
+                })));
+            NAssert.That(reviewed, Is.True);
+            NAssert.That(result.Count, Is.EqualTo(4));
+            var rows = PackageBundlesLoader.Instance.Packages.ToList();
+            int generation = InstallOptionsFactory.SavedGeneration;
+            long before = OperationsStarted;
+            var cancelled = await OnUi(() => TuiBundleService.InstallAsync(rows));
+            await WaitForDialogAsync("Bundle installation preview");
+            await WaitForTextAsync("Installation directories in this bundle overlap.", "Unknown package source", "northwind-plot");
+            await Key(K.Escape);
+            NAssert.That(await cancelled, Is.Zero);
+            NAssert.That(InstallOptionsFactory.SavedGeneration, Is.EqualTo(generation));
+            NAssert.That(OperationsStarted, Is.EqualTo(before));
+            NAssert.That(Directory.Exists(root), Is.False);
+
+            var install = await OnUi(() => TuiBundleService.InstallAsync(rows));
+            await WaitForDialogAsync("Bundle installation preview");
+            await PressButtonAsync("Install");
+            NAssert.That(await install, Is.EqualTo(1));
+            await WaitForOperationsToFinishAsync(before);
+            NAssert.That(InstalledVersion("Pip", "northwind-plot"), Is.EqualTo("3.9.2"));
+            foreach (var row in rows.OfType<ImportedPackage>().Where(p => p.Id.StartsWith("Bundle.", StringComparison.Ordinal)))
+                NAssert.That(InstallOptionsFactory.LoadForPackage(row).InstallFolderAlias, Is.Empty);
+        }
+        finally
+        {
+            if (previousRoot.Length == 0) Settings.Set(Settings.K.DefaultPackageInstallRoot, false);
+            else Settings.SetValue(Settings.K.DefaultPackageInstallRoot, previousRoot);
+        }
+    }
+
+    [Test]
+    public async Task Bundles_ExportOnlyRelocatesSupportedManagersWithARoot()
+    {
+        await ResetAsync(TuiPageIds.Bundles);
+        string previousRoot = Settings.GetValue(Settings.K.DefaultPackageInstallRoot);
+        const string path = @"D:\Old\Shared";
+        ImportedPackage Row(string name)
+        {
+            var manager = TuiEngine.FindManager(name)!;
+            return new ImportedPackage(new SerializablePackage
+            {
+                Id = name, Name = name, Version = "1.0",
+                InstallationOptions = new InstallOptions { OverridesNextLevelOpts = true, CustomInstallLocation = path },
+            }, manager, manager.DefaultSource);
+        }
+        var winget = Row("Winget");
+        var pip = Row("Pip");
+        try
+        {
+            Settings.Set(Settings.K.DefaultPackageInstallRoot, false);
+            var legacy = await BundlePolicy.ParseAsync(await TuiBundleService.CreateBundleJsonAsync([winget, pip]), BundleFormatType.JSON);
+            NAssert.That(legacy.packages.All(p => p.InstallationOptions.CustomInstallLocation == path), Is.True);
+            if (!OperatingSystem.IsWindows()) return;
+            Settings.SetValue(Settings.K.DefaultPackageInstallRoot, Path.Join(FakeDataSetUp.Sandbox, "BundleRoot"));
+            var portable = await BundlePolicy.ParseAsync(await TuiBundleService.CreateBundleJsonAsync([winget, pip]), BundleFormatType.JSON);
+            var options = portable.packages.Single(p => p.Id == "Winget").InstallationOptions;
+            NAssert.That(options.CustomInstallLocation, Is.Empty);
+            NAssert.That(options.InstallFolderAlias, Is.EqualTo("Shared"));
+            NAssert.That(portable.packages.Single(p => p.Id == "Pip").InstallationOptions.CustomInstallLocation, Is.EqualTo(path));
+            NAssert.That(winget.installation_options.CustomInstallLocation, Is.EqualTo(path));
+        }
+        finally
+        {
+            if (previousRoot.Length == 0) Settings.Set(Settings.K.DefaultPackageInstallRoot, false);
+            else Settings.SetValue(Settings.K.DefaultPackageInstallRoot, previousRoot);
+        }
+    }
+
+    [Test]
     public async Task Bundles_RiskyImportRequiresConfirmationBeforeReplacingCurrentBundle()
     {
         await ResetAsync(TuiPageIds.Discover);

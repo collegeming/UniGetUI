@@ -21,78 +21,93 @@ public static class CoreCredentialStore
     public static void SetCredential(string resourceName, string userName, string password) =>
         SetSecret(resourceName, userName, password);
 
-    public static string? GetSecret(string resourceName, string userName)
+    public static string? GetSecret(string resourceName, string userName) =>
+        TryGetSecret(resourceName, userName, out string? secret) ? secret : null;
+
+    // A missing entry is a successful read of null, not a vault failure.
+    public static bool TryGetSecret(string resourceName, string userName, out string? secret)
     {
+        secret = null;
         try
         {
 #if WINDOWS
-            var vault = new PasswordVault();
-            var credential = vault.Retrieve(resourceName, userName);
+            var credential = new PasswordVault().Retrieve(resourceName, userName);
             credential.RetrievePassword();
-            return credential.Password;
+            secret = credential.Password;
 #else
-            string secretPath = GetSecretPath(resourceName, userName);
-            return File.Exists(secretPath) ? File.ReadAllText(secretPath) : null;
+            secret = File.ReadAllText(GetSecretPath(resourceName, userName));
 #endif
+            return true;
+        }
+        catch (Exception ex) when (IsMissing(ex))
+        {
+            return true;
         }
         catch (Exception ex)
         {
             Logger.Warn($"Unable to retrieve secret for resource '{resourceName}': {ex.Message}");
-            return null;
+            return false;
         }
     }
 
-    public static void SetSecret(string resourceName, string userName, string secret)
+    public static void SetSecret(string resourceName, string userName, string secret) =>
+        TrySetSecret(resourceName, userName, secret);
+
+    public static bool TrySetSecret(string resourceName, string userName, string secret)
     {
         try
         {
 #if WINDOWS
-            DeleteSecret(resourceName, userName);
+            // Add replaces the matching resource/user. Never erase the old secret before a write.
             var vault = new PasswordVault();
             vault.Add(new PasswordCredential(resourceName, userName, secret));
 #else
-            string storageDirectory = GetStorageDirectory();
-            Directory.CreateDirectory(storageDirectory);
+            Directory.CreateDirectory(GetStorageDirectory());
             File.WriteAllText(GetSecretPath(resourceName, userName), secret);
 #endif
+            return true;
         }
         catch (Exception ex)
         {
             Logger.Error($"Unable to persist secret for resource '{resourceName}'");
             Logger.Error(ex);
+            return false;
         }
     }
 
-    public static void DeleteSecret(string resourceName, string userName)
+    public static void DeleteSecret(string resourceName, string userName) =>
+        TryDeleteSecret(resourceName, userName);
+
+    public static bool TryDeleteSecret(string resourceName, string userName)
     {
         try
         {
 #if WINDOWS
             var vault = new PasswordVault();
-            IReadOnlyList<PasswordCredential> credentials =
-                vault.FindAllByResource(resourceName) ?? [];
-            foreach (
-                PasswordCredential credential in credentials.Where(credential =>
-                    credential.UserName == userName
-                )
-            )
-            {
-                vault.Remove(credential);
-            }
+            vault.Remove(vault.Retrieve(resourceName, userName));
 #else
-            string secretPath = GetSecretPath(resourceName, userName);
-            if (File.Exists(secretPath))
-            {
-                File.Delete(secretPath);
-            }
+            File.Delete(GetSecretPath(resourceName, userName));
 #endif
+            return true;
+        }
+        catch (Exception ex) when (IsMissing(ex))
+        {
+            return true;
         }
         catch (Exception ex)
         {
             Logger.Error($"Unable to delete secret for resource '{resourceName}'");
             Logger.Error(ex);
+            return false;
         }
     }
+
+    private static bool IsMissing(Exception ex) =>
+#if WINDOWS
+        ex.HResult == unchecked((int)0x80070490); // HRESULT_FROM_WIN32(ERROR_NOT_FOUND)
+#else
+        ex is FileNotFoundException or DirectoryNotFoundException;
+#endif
 
 #if !WINDOWS
     private static string GetStorageDirectory() =>

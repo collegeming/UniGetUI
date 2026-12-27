@@ -23,6 +23,7 @@ using UniGetUI.PackageEngine.Structs;
 using UniGetUI.PackageEngine.Tests.Infrastructure.Builders;
 #if WINDOWS
 using UniGetUI.PackageEngine.Managers.ChocolateyManager;
+using UniGetUI.PackageEngine.Managers.GitHubManager;
 using UniGetUI.PackageEngine.Managers.MicrosoftStoreManager;
 using UniGetUI.PackageEngine.Managers.PowerShell7Manager;
 using UniGetUI.PackageEngine.Managers.PowerShellManager;
@@ -62,6 +63,7 @@ public class ReinstallOnUpdateManagerTests
         data.Add(nameof(Scoop), true);
         data.Add(nameof(Chocolatey), true);
         data.Add(nameof(WinInstaller), true);
+        data.Add(nameof(GitHub), false);
         data.Add(nameof(PowerShell), false);
         data.Add(nameof(PowerShell7), false);
 #endif
@@ -93,6 +95,7 @@ public class ReinstallOnUpdateManagerTests
             nameof(Scoop) => new Scoop(),
             nameof(Chocolatey) => new Chocolatey(),
             nameof(WinInstaller) => new WinInstaller(),
+            nameof(GitHub) => new GitHub(),
             nameof(PowerShell) => new PowerShell(),
             nameof(PowerShell7) => new PowerShell7(),
 #endif

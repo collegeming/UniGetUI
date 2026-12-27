@@ -475,6 +475,7 @@ public abstract partial class AbstractOperation : IDisposable
 
             if (result is OperationVeredict.Success or OperationVeredict.RestartRequired)
             {
+                await BeforeSuccessNotificationAsync();
                 Status = OperationStatus.Succeeded;
                 OperationSucceeded?.Invoke(this, EventArgs.Empty);
                 OperationFinished?.Invoke(this, EventArgs.Empty);
@@ -1024,6 +1025,7 @@ public abstract partial class AbstractOperation : IDisposable
 
     protected virtual IReadOnlyList<InnerOperation> GetAttemptPreOperations() => [];
     protected virtual Task<string?> RefusalBeforeStartAsync() => Task.FromResult<string?>(null);
+    protected virtual Task BeforeSuccessNotificationAsync() => Task.CompletedTask;
     protected abstract Task<OperationVeredict> PerformOperation();
     public abstract Task<Uri> GetOperationIcon();
 

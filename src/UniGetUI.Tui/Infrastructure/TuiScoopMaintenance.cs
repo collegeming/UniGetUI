@@ -3,6 +3,12 @@ using UniGetUI.Core.Data;
 using UniGetUI.Core.Logging;
 using UniGetUI.Core.Tools;
 using UniGetUI.PackageEngine.Enums;
+#if WINDOWS
+using UniGetUI.Core.SettingsEngine;
+using UniGetUI.PackageEngine.Classes.Manager;
+using UniGetUI.PackageEngine.Managers.ScoopManager;
+using UniGetUI.PackageEngine.PackageClasses;
+#endif
 using UniGetUI.PackageEngine.PackageLoader;
 using UniGetUI.PackageOperations;
 using UniGetUI.Tui.FakeData;
@@ -18,19 +24,23 @@ internal enum ScoopMaintenanceTask
 }
 
 /// <summary>
-/// The Managers page's Scoop maintenance actions. The desktop app runs <c>Assets\Utilities\*.cmd</c> scripts in
-/// a console window and relaunches itself afterwards; the TUI asks for confirmation in its own dialogs, runs the
-/// same commands as a tracked operation (live output on the Operations page) and re-detects Scoop in place, so it
-/// ships none of those scripts.
+/// The TUI confirms Scoop maintenance in its own dialogs, streams output to the Operations page and
+/// re-detects Scoop in place. Installation uses the same PowerShell script as the desktop app.
 /// </summary>
 internal static class TuiScoopMaintenance
 {
     public static async Task RunAsync(ScoopMaintenanceTask task)
     {
+        string root = "";
+#if WINDOWS
+        if (OperatingSystem.IsWindows() && task is ScoopMaintenanceTask.Install && !TuiEngine.IsFakeData)
+            root = InstallDirectoryPolicy.Root;
+#endif
         bool confirmed = task switch
         {
             ScoopMaintenanceTask.Install => await TuiPrompts.ConfirmAsync(CoreTools.Translate("Install Scoop"),
                 CoreTools.Translate("This will install Scoop and its dependencies (git and scoop-search). It also sets the PowerShell execution policy to RemoteSigned for your user, which Scoop requires.")
+                + (root.Length == 0 ? "" : "\n\n" + CoreTools.Translate("Download and install Scoop. Requires administrator rights."))
                 + "\n\n" + CoreTools.Translate("Do you want to continue?"),
                 CoreTools.Translate("Install"), CoreTools.Translate("Cancel")),
             ScoopMaintenanceTask.Uninstall =>
@@ -46,7 +56,7 @@ internal static class TuiScoopMaintenance
         };
         if (!confirmed) return;
 
-        var operation = new ScoopMaintenanceOperation(task);
+        var operation = new ScoopMaintenanceOperation(task, root);
         if (task is not ScoopMaintenanceTask.Cleanup)
             operation.OperationSucceeded += (_, _) => _ = Task.Run(RedetectScoop);
         TuiOperationRegistry.Start(operation);
@@ -74,24 +84,14 @@ internal static class TuiScoopMaintenance
 /// <summary>A Scoop maintenance command run as a regular operation, so its output streams into the Operations page.</summary>
 internal sealed class ScoopMaintenanceOperation : AbstractProcessOperation
 {
-    // The desktop app's install_scoop.cmd + install_scoop.ps1. Set-ExecutionPolicy gets -Force: stdin is not
-    // interactive here, so it must not wait for a confirmation.
-    private const string InstallScript = """
-        Set-ExecutionPolicy RemoteSigned -Scope CurrentUser -Force -ErrorAction Continue
-        If (Get-Command scoop -ErrorAction SilentlyContinue) {
-            Write-Output "Scoop is already installed."
-            exit 1
-        }
-        Write-Output "Installing scoop..."
-        iex "& {$(irm get.scoop.sh)} -RunAsAdmin"
-        $Env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
-        If (-Not (Get-Command git -ErrorAction SilentlyContinue)) {
-            Write-Output "Installing git..."
-            scoop install git
-        }
-        scoop install scoop-search
-        Write-Output "Done!"
-        """;
+#if WINDOWS
+    internal static string[] GetInstallArguments(string root) =>
+    [
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+        Path.Join(CoreData.UniGetUIExecutableDirectory, "Assets", "Utilities", "install_scoop.ps1"),
+        "-SetUserExecutionPolicy", .. Scoop.GetInstallerArguments(root),
+    ];
+#endif
 
     // The desktop app's uninstall_scoop.cmd.
     private const string UninstallScript = """
@@ -111,11 +111,13 @@ internal sealed class ScoopMaintenanceOperation : AbstractProcessOperation
         """;
 
     private readonly ScoopMaintenanceTask _task;
+    private readonly string _root;
 
-    public ScoopMaintenanceOperation(ScoopMaintenanceTask task)
+    public ScoopMaintenanceOperation(ScoopMaintenanceTask task, string root)
         : base(queue_enabled: true)
     {
         _task = task;
+        _root = root;
         string title = task switch
         {
             ScoopMaintenanceTask.Install => CoreTools.Translate("Install Scoop"),
@@ -149,14 +151,40 @@ internal sealed class ScoopMaintenanceOperation : AbstractProcessOperation
             return;
         }
 
-        string script = _task switch
-        {
-            ScoopMaintenanceTask.Install => InstallScript,
-            ScoopMaintenanceTask.Uninstall => UninstallScript,
-            _ => CleanupScript,
-        };
-        // -EncodedCommand: the script is fixed text with no parameters, handed to PowerShell without a script file.
         process.StartInfo.FileName = CoreData.PowerShell5;
+        if (_task is ScoopMaintenanceTask.Install)
+        {
+#if WINDOWS
+            if (!OperatingSystem.IsWindows())
+                throw new PlatformNotSupportedException();
+
+            var manager = TuiEngine.FindManager("Scoop");
+            if (manager is not null && (manager.Status.Found || manager.HasExecutable()))
+                throw new OperationPreconditionException(CoreTools.Translate("Scoop is already installed."));
+
+            if (_root.Length != 0 && Settings.Get(Settings.K.ProhibitElevation))
+                throw new OperationPreconditionException(CoreTools.Translate(
+                    "{0} asks for administrator rights on its own to finish this operation, and elevation is prohibited in UniGetUI's settings.", "Scoop"));
+
+            string[] arguments = GetInstallArguments(_root);
+            // -RunAsAdmin only permits an elevated bootstrapper; it does not request elevation.
+            if (_root.Length != 0 && !CoreTools.IsAdministrator())
+            {
+                process.StartInfo.FileName = CoreData.ElevatorPath;
+                SetArgumentVector([.. ElevatorArgumentPrefix(), CoreData.PowerShell5, .. arguments]);
+            }
+            else
+            {
+                SetArgumentVector(arguments);
+            }
+            return;
+#else
+            throw new PlatformNotSupportedException();
+#endif
+        }
+
+        // Uninstall and cleanup only use fixed text with no parameters.
+        string script = _task is ScoopMaintenanceTask.Uninstall ? UninstallScript : CleanupScript;
         SetArgumentVector(["-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
             Convert.ToBase64String(Encoding.Unicode.GetBytes(script))]);
     }

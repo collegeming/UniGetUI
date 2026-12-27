@@ -51,6 +51,74 @@ public sealed class InstallOptionsDialogTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(OperationType.Install, "Install", "Update")]
+    [InlineData(OperationType.Update, "Update", "Install")]
+    [InlineData(OperationType.Uninstall, "Uninstall", "Install")]
+    [InlineData(OperationType.None, null, "Update")]
+    public Task OnlyTheOriginalOperationCanProceed(OperationType operation, string? action, string preview) =>
+        _session.Dispatch(() =>
+        {
+            var manager = new UniGetUI.PackageEngine.Managers.NpmManager.Npm();
+            manager.Capabilities = manager.Capabilities with { CanListVersions = false };
+            var package = new Package("Example", "example", "1.0", manager.DefaultSource, manager);
+            var options = new InstallOptions { OverridesNextLevelOpts = true };
+            var vm = new InstallOptionsViewModel(package, operation, options);
+            string? original = vm.SelectedProfile;
+            Assert.Equal(action is not null, vm.HasOperation);
+            Assert.Equal(vm.HasOperation, vm.ProceedCommand.CanExecute(null));
+
+            vm.SelectedProfile = CoreTools.Translate(preview);
+            Assert.Equal(action is null ? null : CoreTools.Translate(action), vm.ProceedButtonLabel);
+            Assert.False(vm.ProceedCommand.CanExecute(null));
+            vm.ProceedCommand.Execute(null);
+            Assert.False(vm.ShouldProceedWithOperation);
+            vm.SelectedProfile = original;
+            Assert.Equal(vm.HasOperation, vm.ProceedCommand.CanExecute(null));
+
+            vm.SelectedProfile = CoreTools.Translate(preview);
+            vm.ParamsInstall = "--example";
+            Assert.True(vm.SaveCommand.CanExecute(null));
+            vm.SaveCommand.Execute(null);
+            Assert.Equal("--example", Assert.Single(options.CustomParameters_Install));
+            Assert.False(vm.ShouldProceedWithOperation);
+        }, CancellationToken.None);
+
+#if WINDOWS
+    [Theory]
+    [InlineData("Compatible", true)]
+    [InlineData("Ask", false)]
+    public Task ChocolateyBrokerPreviewOnlyRejectsTheFolderInStrictMode(string mode, bool withRoot) =>
+        _session.Dispatch<bool>(async () =>
+        {
+            Settings.Set(Settings.K.UseAgentBroker, true);
+            Settings.SetValue(Settings.K.PackageInstallLocationMode, "Strict");
+            if (withRoot) Settings.SetValue(Settings.K.DefaultPackageInstallRoot, _testRoot);
+            var manager = new UniGetUI.PackageEngine.Managers.ChocolateyManager.Chocolatey();
+            manager.Capabilities = manager.Capabilities with { CanListVersions = false };
+            var package = new Package("Example", "example", "1.0", manager.DefaultSource, manager);
+            var options = new InstallOptions
+            {
+                OverridesNextLevelOpts = true,
+                CustomInstallLocation = withRoot ? "" : Path.Join(_testRoot, "saved"),
+            };
+            var vm = new InstallOptionsViewModel(package, OperationType.Install, options);
+            Assert.True(vm.HasCustomLocations && vm.LocationEnabled);
+            Assert.Equal(withRoot, vm.CanUseFolderAlias);
+            Assert.Equal(options.CustomInstallLocation, vm.LocationText);
+            await WaitUntil(() => vm.BrokerIssuesVisible, "the strict folder warning");
+
+            Settings.SetValue(Settings.K.PackageInstallLocationMode, mode);
+            vm.LocationText = Path.Join(_testRoot, "edited");
+            await WaitUntil(() => !vm.BrokerIssuesVisible, "the broker fallback preview");
+            vm.ApplyChanges();
+            Assert.Equal(Path.Join(_testRoot, "edited"), options.CustomInstallLocation);
+            vm.ResetLocationCommand.Execute(null);
+            vm.ApplyChanges();
+            Assert.Empty(options.CustomInstallLocation);
+        }, CancellationToken.None);
+#endif
+
     [Fact]
     public Task PythonSectionRendersAndPersistsForUvPackages() => _session.Dispatch<bool>(async () =>
     {

@@ -11,6 +11,7 @@ using UniGetUI.Core.Tools;
 using UniGetUI.PackageEngine.Interfaces;
 using UniGetUI.PackageEngine.ManagerClasses.Classes;
 using UniGetUI.PackageEngine.ManagerClasses.Manager;
+using UniGetUI.PackageEngine.PackageClasses;
 using UniGetUI.PackageEngine.PackageLoader;
 using CoreSettings = UniGetUI.Core.SettingsEngine.Settings;
 
@@ -211,12 +212,51 @@ public partial class PackageManagerViewModel : ViewModelBase
 
     // ── Scoop commands ────────────────────────────────────────────────────────
     [RelayCommand]
-    private void ScoopInstall()
+    private async Task ScoopInstall()
     {
-        _ = CoreTools.LaunchBatchFile(
-            Path.Join(CoreData.UniGetUIExecutableDirectory, "Assets", "Utilities", "install_scoop.cmd"),
-            CoreTools.Translate("Scoop Installer - UniGetUI"));
-        RestartRequired?.Invoke(this, EventArgs.Empty);
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        string title = CoreTools.Translate("Install Scoop");
+        try
+        {
+            bool started = await RunScoopInstallAsync(Manager, InstallDirectoryPolicy.Root,
+                () => CoreTools.LaunchBatchFile(
+                    Path.Join(CoreData.UniGetUIExecutableDirectory, "Assets", "Utilities", "install_scoop.cmd"),
+                    CoreTools.Translate("Scoop Installer - UniGetUI")),
+                action => ConfirmationDialog.ShowAsync(
+                    CoreTools.Translate("Run \"{0}\" on {1}?", title, Manager.DisplayName) + "\n\n" + action.Description));
+            if (started)
+                RestartRequired?.Invoke(this, EventArgs.Empty);
+        }
+        catch (Exception ex)
+        {
+            Logger.Error(ex);
+            MainWindow.Instance?.ShowBanner(CoreTools.Translate("{0} failed", title), ex.Message,
+                MainWindow.RuntimeNotificationLevel.Error);
+        }
+    }
+
+    internal static async Task<bool> RunScoopInstallAsync(IPackageManager manager, string root,
+        Func<Task> launchDefaultWizard, Func<ManagerMaintenanceAction, Task<bool>> confirm)
+    {
+        if (manager.Status.Found || manager.HasExecutable())
+            throw new InvalidOperationException(CoreTools.Translate("Scoop is already installed."));
+
+        // Only the default wizard goes through cmd.exe; the manager passes custom roots to PowerShell -File.
+        if (root.Length == 0)
+        {
+            await launchDefaultWizard();
+            return true;
+        }
+
+        ManagerMaintenanceAction action = manager.FindAction("install-scoop")
+            ?? throw new InvalidOperationException(CoreTools.Translate("The selected package manager is not ready."));
+        if (!await confirm(action))
+            return false;
+
+        await manager.RunAsync(action);
+        return true;
     }
 
     [RelayCommand]

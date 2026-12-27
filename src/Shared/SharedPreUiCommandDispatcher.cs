@@ -194,9 +194,13 @@ internal static class SharedPreUiCommandDispatcher
         }
     }
 
+    // These settings require path/rule validation in the local installation settings editor.
+    private static bool IsInstallPolicy(Settings.K key) => key is Settings.K.DefaultPackageInstallRoot
+        or Settings.K.PackageInstallRules or Settings.K.PackageInstallLocationMode;
+
     public static int EnableSetting(IReadOnlyList<string> args, SharedPreUiCommandExitCodes exitCodes)
     {
-        if (!TryGetEnumArgument(args, EnableSettingArgument, out Settings.K validKey))
+        if (!TryGetEnumArgument(args, EnableSettingArgument, out Settings.K validKey) || IsInstallPolicy(validKey))
         {
             return GetEnumArgumentErrorCode(args, EnableSettingArgument, exitCodes);
         }
@@ -214,7 +218,7 @@ internal static class SharedPreUiCommandDispatcher
 
     public static int DisableSetting(IReadOnlyList<string> args, SharedPreUiCommandExitCodes exitCodes)
     {
-        if (!TryGetEnumArgument(args, DisableSettingArgument, out Settings.K validKey))
+        if (!TryGetEnumArgument(args, DisableSettingArgument, out Settings.K validKey) || IsInstallPolicy(validKey))
         {
             return GetEnumArgumentErrorCode(args, DisableSettingArgument, exitCodes);
         }
@@ -242,7 +246,7 @@ internal static class SharedPreUiCommandDispatcher
             return exitCodes.InvalidParameter;
         }
 
-        if (!Enum.TryParse(setting, out Settings.K validKey))
+        if (!Enum.TryParse(setting, out Settings.K validKey) || IsInstallPolicy(validKey))
         {
             return exitCodes.UnknownSettingsKey;
         }

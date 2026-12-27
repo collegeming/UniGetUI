@@ -1,6 +1,7 @@
-using System.Text.Json;
-using System.Text.Json.Nodes;
+using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using UniGetUI.Avalonia.Infrastructure;
 using UniGetUI.Avalonia.ViewModels.Pages;
@@ -8,7 +9,6 @@ using UniGetUI.Avalonia.Views.DialogPages;
 using UniGetUI.Core.Data;
 using UniGetUI.Core.Logging;
 using UniGetUI.Core.SettingsEngine;
-using UniGetUI.Core.SettingsEngine.SecureSettings;
 using UniGetUI.Core.Tools;
 using UniGetUI.Interface.Enums;
 using UniGetUI.Interface.Telemetry;
@@ -267,31 +267,51 @@ public class PackageBundlesPage : AbstractPackagesPage
         bool? interactive = null,
         bool? skiphash = null)
     {
-        var toInstall = new List<(ImportedPackage Imported, Package Registered)>();
-        foreach (var package in packages)
-        {
-            if (package is ImportedPackage imported)
-            {
-                Logger.ImportantInfo($"Registering package {imported.Id} from manager {imported.Source.AsString}");
-                toInstall.Add((imported, await imported.RegisterAndGetPackageAsync()));
-            }
-            else
-            {
-                Logger.Warn($"Attempted to install an invalid/incompatible package with Id={package.Id}");
-            }
-        }
+        var plan = await BundlePolicy.PreflightAsync(
+            packages, elevated: elevated, interactive: interactive, noIntegrity: skiphash);
+        if (plan.Count == 0) return;
+        if ((plan.Count > 1 || !plan[0].CanInstall || plan[0].TargetDirectory.Length > 0)
+            && !await ConfirmInstallation(plan)) return;
 
-        foreach (var (imported, pkg) in toInstall)
+        foreach (var entry in plan)
         {
-            var opts = await imported.LoadOptionsForInstallationAsync(
-                pkg, elevated: elevated, interactive: interactive, noIntegrity: skiphash);
-            if (PackageOperation.HasPendingOperation(pkg, OperationType.Install)) continue;
-            var op = new InstallPackageOperation(pkg, opts);
+            if (!entry.CanInstall || entry.Package is not ImportedPackage imported) continue;
+            if (PackageOperation.HasPendingOperation(imported, OperationType.Install)) continue;
+            Logger.ImportantInfo($"Registering package {imported.Id} from manager {imported.Source.AsString}");
+            var pkg = await imported.RegisterAndGetPackageAsync();
+            var op = new InstallPackageOperation(pkg, entry.Options!);
             op.OperationSucceeded += (_, _) => TelemetryHandler.InstallPackage(pkg, TEL_OP_RESULT.SUCCESS, TEL_InstallReferral.FROM_BUNDLE);
             op.OperationFailed += (_, _) => TelemetryHandler.InstallPackage(pkg, TEL_OP_RESULT.FAILED, TEL_InstallReferral.FROM_BUNDLE);
             AvaloniaOperationRegistry.Add(op);
             _ = op.MainThread();
         }
+    }
+
+    private static async Task<bool> ConfirmInstallation(IReadOnlyList<BundleInstallEntry> plan)
+    {
+        if (GetMainWindow() is not { } owner) return false;
+        bool canInstall = plan.Any(entry => entry.CanInstall);
+        string text = string.Join("\n\n", plan.OrderBy(entry => entry.CanInstall).Select(entry =>
+        {
+            var package = entry.Package;
+            string id = $"{package.Id} ({package.Source.AsString_DisplayName})";
+            if (entry.Options?.Version is { Length: > 0 } version) id += $"   {version}";
+            if (entry.TargetDirectory.Length > 0) id += $"\n{entry.TargetDirectory}";
+            return entry.CanInstall ? id : $"{id}\n{entry.Error}";
+        }));
+        if (canInstall && plan.Any(entry => !entry.CanInstall))
+            text = CoreTools.Translate("Packages with errors will be skipped.") + "\n\n" + text;
+        var body = new ScrollViewer
+        {
+            MaxHeight = 360,
+            Content = new SelectableTextBlock { Text = text, TextWrapping = TextWrapping.Wrap },
+        };
+        var dialog = new ImmersiveConfirmationDialog(
+            canInstall ? CoreTools.Translate("Bundle installation preview") : CoreTools.Translate("No packages can be installed."),
+            body, canInstall ? CoreTools.Translate("Install") : CoreTools.Translate("OK"), CoreTools.Translate("Cancel"))
+        { FocusPrimaryButton = false, MaxWidth = 640 };
+        await dialog.ShowDialog(owner);
+        return canInstall && dialog.Result is true;
     }
 
     public async Task OpenFromFile(string file)
@@ -367,6 +387,39 @@ public class PackageBundlesPage : AbstractPackagesPage
     {
         if (GetMainWindow() is not { } win) return;
 
+        var versions = new ComboBox
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            ItemsSource = new[]
+            {
+                CoreTools.Translate("Keep package version settings"),
+                CoreTools.Translate("Latest stable version"),
+                CoreTools.Translate("Pin current version"),
+            },
+            SelectedIndex = 0,
+        };
+        AutomationProperties.SetName(versions, CoreTools.Translate("Version to install:"));
+        var keepPaths = new CheckBox
+        {
+            Content = CoreTools.Translate("Keep absolute installation paths"),
+            IsChecked = InstallDirectoryPolicy.Root.Length == 0,
+        };
+        var body = new StackPanel { Spacing = 8, Children = { versions } };
+        if (_loader.Packages.Any(p => p is ImportedPackage && InstallDirectoryPolicy.Supports(p.Manager.Id)))
+        {
+            body.Children.Add(keepPaths);
+            body.Children.Add(new TextBlock
+            {
+                Text = CoreTools.Translate("For WinGet, GitHub and Chocolatey, save only the folder name to use the destination device’s installation root."),
+                TextWrapping = TextWrapping.Wrap,
+                Opacity = 0.85,
+            });
+        }
+        var dialog = new ImmersiveConfirmationDialog(CoreTools.Translate("Package bundle"), body,
+            CoreTools.Translate("Save as"), CoreTools.Translate("Cancel"));
+        await dialog.ShowDialog(win);
+        if (dialog.Result is not true) return;
+
         var file = await NativePickerTracker.Track(win.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
             SuggestedFileName = CoreTools.Translate("Package bundle") + ".ubundle",
@@ -383,7 +436,12 @@ public class PackageBundlesPage : AbstractPackagesPage
 
         try
         {
-            var content = await CreateBundle(_loader.Packages);
+            var content = await CreateBundle(_loader.Packages, keepPaths.IsChecked, versions.SelectedIndex switch
+            {
+                1 => BundlePolicy.LatestStable,
+                2 => BundlePolicy.PinCurrent,
+                _ => null,
+            });
             await File.WriteAllTextAsync(path, content);
 
             var formatType = path.Split('.')[^1].ToLower() == "json"
@@ -404,71 +462,48 @@ public class PackageBundlesPage : AbstractPackagesPage
         }
     }
 
-    public static async Task<string> CreateBundle(IReadOnlyList<IPackage> unsortedPackages)
-    {
-        var exportableData = new SerializableBundle();
-        var packages = unsortedPackages.ToList();
-        packages.Sort((x, y) =>
-        {
-            if (x.Id != y.Id) return string.Compare(x.Id, y.Id, StringComparison.Ordinal);
-            if (x.Name != y.Name) return string.Compare(x.Name, y.Name, StringComparison.Ordinal);
-            return x.NormalizedVersion > y.NormalizedVersion ? -1 : 1;
-        });
-
-        foreach (var package in packages)
-        {
-            if (package is Package && !package.Source.IsVirtualManager)
-                exportableData.packages.Add(await package.AsSerializableAsync());
-            else
-                exportableData.incompatible_packages.Add(package.AsSerializable_Incompatible());
-        }
-
-        return exportableData.AsJsonString();
-    }
+    public static Task<string> CreateBundle(
+        IReadOnlyList<IPackage> unsortedPackages,
+        bool? keepAbsoluteDirectories = null,
+        string? versionMode = null)
+        => BundlePolicy.ExportAsync(unsortedPackages, keepAbsoluteDirectories, versionMode);
 
     public async Task<(double Version, BundleReport Report, bool Imported)> AddFromBundle(
         string content,
         BundleFormatType format,
         Func<BundleReport, Task<bool>>? acknowledge = null,
         bool replaceExisting = false,
-        string source = "")
+        string source = "",
+        bool? keepAbsoluteDirectories = null)
     {
-        if (format is BundleFormatType.YAML)
+        var deserializedData = await BundlePolicy.ParseAsync(content, format);
+        string root = InstallDirectoryPolicy.Root;
+        if (keepAbsoluteDirectories is null && root.Length > 0 && GetMainWindow() is { } owner
+            && deserializedData.packages.Any(p => BundlePolicy.HasAbsoluteDirectory(p, PEInterface.Managers)))
         {
-            content = await SerializationHelpers.YAML_to_JSON(content);
-            Logger.ImportantInfo("YAML bundle was converted to JSON before deserialization");
-        }
-        if (format is BundleFormatType.XML)
-        {
-            content = await SerializationHelpers.XML_to_JSON(content);
-            Logger.ImportantInfo("XML bundle was converted to JSON before deserialization");
-        }
-
-        var deserializedData = await Task.Run(() =>
-            new SerializableBundle(JsonNode.Parse(content)
-                ?? throw new JsonException("Could not parse JSON object")));
-
-        var report = new BundleReport { IsEmpty = true };
-        bool allowCLI = BundleImportFilter.CliArgumentsAllowed();
-        bool allowPrePost = BundleImportFilter.PrePostCommandsAllowed();
-
-        var packages = new List<IPackage>();
-        foreach (var pkg in deserializedData.packages)
-        {
-            var manager = ResolveManagerForImport(pkg.ManagerName);
-            var (sourceName, sourceStatus) = BundleImportFilter.ClassifySource(manager, pkg.Source);
-            pkg.InstallationOptions = BundleImportFilter.Apply(
-                ref report,
-                new BundleReportSubject(
-                    pkg.Id, pkg.Name, manager?.DisplayName ?? pkg.ManagerName, sourceName),
-                pkg.InstallationOptions, allowCLI, allowPrePost,
-                manager?.CommandLineIsShellInterpreted ?? false, sourceName, sourceStatus);
-            packages.Add(DeserializePackage(pkg));
+            var keep = new CheckBox { Content = CoreTools.Translate("Keep absolute installation paths") };
+            var body = new StackPanel
+            {
+                Spacing = 8,
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = CoreTools.Translate("Use the installation root on this device ({0}) instead of the absolute paths in the bundle.", root),
+                        TextWrapping = TextWrapping.Wrap,
+                    },
+                    keep,
+                },
+            };
+            var dialog = new ImmersiveConfirmationDialog(CoreTools.Translate("Package bundle"), body,
+                CoreTools.Translate("Continue"), CoreTools.Translate("Cancel"));
+            await dialog.ShowDialog(owner);
+            if (dialog.Result is not true)
+                return (deserializedData.export_version, new BundleReport { IsEmpty = true }, false);
+            keepAbsoluteDirectories = keep.IsChecked is true;
         }
 
-        foreach (var pkg in deserializedData.incompatible_packages)
-            packages.Add(DeserializeIncompatiblePackage(pkg));
-
+        var (packages, report) = BundlePolicy.Import(deserializedData, PEInterface.Managers, keepAbsoluteDirectories);
         BundleImportFilter.LogReport(report, source);
 
         if (!report.IsEmpty && acknowledge is not null && !await acknowledge(report))
@@ -488,41 +523,9 @@ public class PackageBundlesPage : AbstractPackagesPage
         return (deserializedData.export_version, report, true);
     }
 
-    private static IPackageManager? ResolveManagerForImport(string managerName)
-    {
-        foreach (var manager in PEInterface.Managers)
-        {
-            if (
-                manager.Id == managerName
-                || manager.Name == managerName
-                || manager.DisplayName == managerName
-            )
-                return manager;
-        }
-
-        return null;
-    }
-
     // ─── Deserialization helpers ──────────────────────────────────────────────
     public static IPackage DeserializePackage(SerializablePackage raw)
-    {
-        IPackageManager? manager = ResolveManagerForImport(raw.ManagerName);
-
-        IManagerSource? source;
-        if (manager?.Capabilities.SupportsCustomSources == true)
-        {
-            if (raw.Source.Contains(": "))
-                raw.Source = raw.Source.Split(": ")[^1];
-            source = manager?.SourcesHelper?.Factory.GetSourceIfExists(raw.Source);
-        }
-        else
-            source = manager?.DefaultSource;
-
-        if (manager is null || source is null)
-            return DeserializeIncompatiblePackage(raw.GetInvalidEquivalent());
-
-        return new ImportedPackage(raw, manager, source);
-    }
+        => BundlePolicy.DeserializePackage(raw, PEInterface.Managers);
 
     public static IPackage DeserializeIncompatiblePackage(SerializableIncompatiblePackage raw)
         => new InvalidImportedPackage(raw, InvalidImportedPackage.ResolveSource(raw, PEInterface.Managers));

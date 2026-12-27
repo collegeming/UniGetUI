@@ -60,6 +60,25 @@ internal static class WinInstallerRunner
         }
     }
 
+    public static async Task<OperationVeredict> InstallFileAsync(string staged, string name, InstallerDetails details,
+        bool allowUnsigned, Action<string> log, Action<OperationProgress> progress, CancellationToken cancellationToken)
+    {
+        using var held = new FileStream(staged, FileMode.Open, FileAccess.Read, FileShare.Read);
+        VerifySignature(staged, allowUnsigned, log);
+        cancellationToken.ThrowIfCancellationRequested();
+        progress(OperationProgress.ForStage(OperationProgressStage.Installing));
+        string staging = Path.GetDirectoryName(staged) ?? Path.GetTempPath();
+        string logFile = Path.Combine(staging, "install.log");
+        var process = InstallProcess(name, details, staged, logFile);
+        log($"Installing {name}: {Path.GetFileName(process.FileName)} {process.Arguments}");
+        if (await RunAsync(process, log) is not { } code)
+            return OperationVeredict.Canceled;
+        var verdict = Verdict(code, log);
+        if (verdict == OperationVeredict.Failure && File.Exists(logFile))
+            LogMsiErrors(logFile, log);
+        return verdict;
+    }
+
     internal static string StagedName(WinFeedItem item)
     {
         string name = Uri.UnescapeDataString(Path.GetFileName(item.Location.AbsolutePath));
@@ -96,12 +115,15 @@ internal static class WinInstallerRunner
                 + "Publish an installer with a valid Authenticode signature, or set allowUnsignedPackages on its catalog.");
     }
 
-    internal static InstallerProcess InstallProcess(WinFeedItem item, string staged, string logFile)
+    internal static InstallerProcess InstallProcess(WinFeedItem item, string staged, string logFile) =>
+        InstallProcess(item.Name, item.Details, staged, logFile);
+
+    internal static InstallerProcess InstallProcess(string name, InstallerDetails details, string staged, string logFile)
     {
-        bool elevated = !IsAdministrator() && (item.Details.Kind == InstallerKind.Msi ? !item.Details.PerUser : item.Details.PerMachine);
-        string arguments = item.Details.InstallArguments ?? InstallerKinds.InstallArguments(item.Details.Kind)
-            ?? throw new InvalidDataException($"No silent switches are known for {item.Name}.");
-        return item.Details.Kind == InstallerKind.Msi
+        bool elevated = !IsAdministrator() && (details.Kind == InstallerKind.Msi ? !details.PerUser : details.PerMachine);
+        string arguments = details.InstallArguments ?? InstallerKinds.InstallArguments(details.Kind)
+            ?? throw new InvalidDataException($"No silent switches are known for {name}.");
+        return details.Kind == InstallerKind.Msi
             ? new InstallerProcess(MsiExecPath, $"/i \"{staged}\" {arguments} /l*v \"{logFile}\"", elevated)
             : new InstallerProcess(staged, arguments, elevated);
     }
