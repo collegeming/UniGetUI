@@ -25,8 +25,75 @@ namespace UniGetUI.PackageEngine.PackageLoader
 
         protected override Task<bool> IsPackageValid(IPackage package)
         {
-            return Task.FromResult(true);
+            if (!IsWinGetVirtualArpPackage(package))
+                return Task.FromResult(true);
+            var candidate = (ArpInstalledEntry)package.InstalledEntry!;
+            return Task.FromResult(
+                !Packages.Any(existing =>
+                    IsGitHubArpPackage(existing)
+                    && SameArpEntry((ArpInstalledEntry)existing.InstalledEntry!, candidate)));
         }
+
+        protected override Task OnPackagesLoadedAsync()
+        {
+            RemoveSupersededLocalArpPackages();
+            return Task.CompletedTask;
+        }
+
+        /// <summary>
+        /// WinGet's Local PC virtual source lists raw Apps and Features entries. When a GitHub
+        /// Releases receipt already represents the same ARP entry, the GitHub row is the managed
+        /// one (it can check for updates and keep the receipt in sync), so the Local PC duplicate
+        /// is hidden. A Local PC row stays visible whenever no GitHub row claims it, for example
+        /// when the GitHub manager is disabled or its listing failed.
+        /// </summary>
+        internal static IReadOnlyList<IPackage> FindSupersededLocalArpPackages(IEnumerable<IPackage> packages)
+        {
+            var list = packages as IReadOnlyList<IPackage> ?? packages.ToArray();
+            var claimed = list
+                .Where(IsGitHubArpPackage)
+                .Select(package => (ArpInstalledEntry)package.InstalledEntry!)
+                .ToArray();
+            if (claimed.Length == 0)
+                return [];
+            return list
+                .Where(package => IsWinGetVirtualArpPackage(package)
+                    && claimed.Any(entry => SameArpEntry(entry, (ArpInstalledEntry)package.InstalledEntry!)))
+                .ToArray();
+        }
+
+        private void RemoveSupersededLocalArpPackages()
+        {
+            var superseded = FindSupersededLocalArpPackages(Packages);
+            if (superseded.Count == 0)
+                return;
+            var removed = new List<IPackage>();
+            foreach (IPackage duplicate in superseded)
+            {
+                if (PackageReference.Remove(HashPackage(duplicate), out IPackage? stored))
+                    removed.Add(stored);
+            }
+            if (removed.Count > 0)
+            {
+                Logger.Info(
+                    $"Hid {removed.Count} Local PC ARP row(s) already represented by a GitHub Releases package.");
+                InvokePackagesChangedEvent(true, [], removed);
+            }
+        }
+
+        private static bool IsGitHubArpPackage(IPackage package) =>
+            string.Equals(package.Manager.Id, "github", StringComparison.OrdinalIgnoreCase)
+            && package.InstalledEntry is ArpInstalledEntry;
+
+        private static bool IsWinGetVirtualArpPackage(IPackage package) =>
+            string.Equals(package.Manager.Id, "winget", StringComparison.OrdinalIgnoreCase)
+            && package.Source.IsVirtualManager
+            && package.InstalledEntry is ArpInstalledEntry;
+
+        private static bool SameArpEntry(ArpInstalledEntry left, ArpInstalledEntry right) =>
+            left.Hive == right.Hive
+            && left.View == right.View
+            && string.Equals(left.Key, right.Key, StringComparison.OrdinalIgnoreCase);
 
         protected override IReadOnlyList<IPackage> LoadPackagesFromManager(IPackageManager manager)
         {
@@ -125,6 +192,7 @@ namespace UniGetUI.PackageEngine.PackageLoader
                     }
                 }
 
+                RemoveSupersededLocalArpPackages();
                 EndExternalLoad(completion);
                 InvokeFinishedLoadingEvent();
             }

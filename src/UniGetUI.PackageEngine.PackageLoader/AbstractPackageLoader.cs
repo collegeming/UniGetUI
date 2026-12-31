@@ -456,6 +456,9 @@ namespace UniGetUI.PackageEngine.PackageLoader
                     }
                 }
 
+                if (LoadOperationIdentifier == current_identifier)
+                    await OnPackagesLoadedAsync().ConfigureAwait(false);
+
                 bool finishedCurrentLoad;
                 lock (_loadStateLock)
                 {
@@ -552,6 +555,12 @@ namespace UniGetUI.PackageEngine.PackageLoader
         /// <param name="package">The package to check</param>
         /// <returns>True if the package can be added, false otherwise</returns>
         protected abstract Task<bool> IsPackageValid(IPackage package);
+
+        /// <summary>
+        /// Called after every manager of this load has been added, before the load is published as
+        /// complete. A loader can remove rows that another manager's listing supersedes.
+        /// </summary>
+        protected virtual Task OnPackagesLoadedAsync() => Task.CompletedTask;
 
         /// <summary>
         /// A method to post-process packages after they have been added.
