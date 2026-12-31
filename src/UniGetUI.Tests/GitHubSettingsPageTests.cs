@@ -69,8 +69,11 @@ public sealed class GitHubSettingsPageTests
             var submit = Named<Button>("GitHubPatSignIn");
             string? anonymousStatus = Named<TextBlock>("GitHubAuthStatus").Text;
             Assert.Equal("GitHubPatInput", input.Name);
-            Assert.True(input.IsEffectivelyVisible);
+            Assert.False(input.IsEffectivelyVisible);
             Assert.False(Named<Button>("GitHubDeviceSignIn").IsEffectivelyEnabled);
+            host.Space(Named<Button>("GitHubPatToggle"));
+            host.Pump();
+            Assert.True(input.IsEffectivelyVisible);
             Assert.True(submit.IsEffectivelyEnabled);
             Assert.DoesNotContain(page.GetVisualDescendants().OfType<TextBlock>(),
                 text => text.Name == "GitHubAuthError" && text.IsEffectivelyVisible && !string.IsNullOrWhiteSpace(text.Text));

@@ -616,8 +616,14 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
 
 #if WINDOWS
             case "GitHub":
-                disableNotifsCard.CornerRadius = new CornerRadius(8, 8, 0, 0);
-                disableNotifsCard.BorderThickness = new Thickness(1, 1, 1, 0);
+                Action? refreshMappings = null;
+                Action? rescanCandidates = null;
+                SettingsCard authCard = BuildGitHubAuthCard();
+                authCard.CornerRadius = new CornerRadius(8, 8, 0, 0);
+                authCard.BorderThickness = new Thickness(1, 1, 1, 0);
+                disableNotifsCard.CornerRadius = new CornerRadius(0);
+                disableNotifsCard.BorderThickness = new Thickness(1, 0, 1, 0);
+                ExtraControls.Children.Add(authCard);
                 ExtraControls.Children.Add(disableNotifsCard);
                 ExtraControls.Children.Add(new CheckboxCard
                 {
@@ -628,8 +634,13 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
                     WarningText = CoreTools.Translate(
                         "Off by default. Unsigned installers can be modified by anyone: turn this on only for publishers you trust. Installers whose signature is invalid, tampered or revoked stay blocked."),
                 });
-                ExtraControls.Children.Add(BuildGitHubAdoptionCard());
-                ExtraControls.Children.Add(BuildGitHubAuthCard());
+                SettingsCard mappingCard = BuildGitHubMappingCard(
+                    () => rescanCandidates?.Invoke(),
+                    out refreshMappings);
+                ExtraControls.Children.Add(BuildGitHubAdoptionCard(
+                    () => refreshMappings?.Invoke(),
+                    out rescanCandidates));
+                ExtraControls.Children.Add(mappingCard);
                 break;
 #endif
 
@@ -686,7 +697,7 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
         return (loader.Packages, loader.LastLoadReportedFailures);
     }
 
-    private SettingsCard BuildGitHubAdoptionCard()
+    private SettingsCard BuildGitHubAdoptionCard(Action? onMappingsChanged, out Action rescanCandidates)
     {
         var status = new TextBlock
         {
@@ -1032,6 +1043,7 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
                 {
                     status.Text = CoreTools.Translate("Took over {0} program(s), but reloading installed packages failed: {1}", succeeded, ex.Message);
                 }
+                onMappingsChanged?.Invoke();
             }
             else
             {
@@ -1068,7 +1080,198 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
             autoScanStarted = true;
             _ = AutoScanAsync();
         };
+        rescanCandidates = () =>
+        {
+            if (!busy)
+                _ = ScanAsync(false);
+        };
         return card;
+    }
+
+    private SettingsCard BuildGitHubMappingCard(Action? onCandidatesChanged, out Action refreshMappings)
+    {
+        var rowsPanel = new StackPanel { Name = "GitHubMappingRows", Spacing = 6 };
+        var emptyText = new TextBlock
+        {
+            Name = "GitHubMappingEmpty",
+            Text = CoreTools.Translate("No programs have been taken over yet. Confirm a match in the section above to create a mapping."),
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 12,
+            Opacity = 0.8,
+        };
+        var scroll = new ScrollViewer
+        {
+            Name = "GitHubMappingScroll",
+            MaxHeight = 300,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Padding = new Thickness(0, 0, 8, 0),
+            Content = rowsPanel,
+        };
+        var status = new TextBlock { Name = "GitHubMappingStatus", TextWrapping = TextWrapping.Wrap, FontSize = 12 };
+        var content = new StackPanel
+        {
+            Margin = new Thickness(0, 6, 0, 4),
+            Spacing = 8,
+            Children =
+            {
+                new TextBlock
+                {
+                    Text = CoreTools.Translate(
+                        "Mappings created by taking over Local PC programs are listed here and in Installed packages under GitHub Releases. Saving a mapping re-checks the repository and installer; removing a mapping does not uninstall the program—it becomes a Local PC candidate again."),
+                    TextWrapping = TextWrapping.Wrap,
+                    FontSize = 12,
+                    Opacity = 0.8,
+                },
+                emptyText,
+                scroll,
+                status,
+            },
+        };
+        var rows = new List<(GitHubManagedMapping Mapping, TextBox Repo, TextBox Pattern, TextBlock RowStatus, StackPanel View)>();
+        bool busy = false;
+
+        static Button MappingButton(string name, string label) => new()
+        {
+            Name = name,
+            Content = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap },
+            [AutomationProperties.NameProperty] = label,
+            HorizontalAlignment = HorizontalAlignment.Left,
+        };
+
+        static string PatternFor(GitHubManagedMapping mapping) =>
+            mapping.AssetName?.EndsWith(".msi", StringComparison.OrdinalIgnoreCase) == true ? "*.msi" : "*.exe";
+
+        async Task ReloadInstalledAsync()
+        {
+            try
+            {
+                if (InstalledPackagesLoader.Instance is { } loader)
+                    await loader.ReloadPackages();
+            }
+            catch (Exception ex)
+            {
+                status.Text = CoreTools.Translate("Failed to reload installed packages: {0}", ex.Message);
+            }
+        }
+
+        void Refresh()
+        {
+            rows.Clear();
+            rowsPanel.Children.Clear();
+            var mappings = GitHubAdoption.ListMappings();
+            emptyText.IsVisible = mappings.Count == 0;
+            scroll.IsVisible = mappings.Count > 0;
+            foreach (GitHubManagedMapping mapping in mappings)
+            {
+                int index = rows.Count;
+                var name = new TextBlock
+                {
+                    Text = string.IsNullOrWhiteSpace(mapping.DisplayVersion)
+                        ? mapping.DisplayName ?? mapping.PackageId
+                        : $"{mapping.DisplayName ?? mapping.PackageId}  {mapping.DisplayVersion}",
+                    FontWeight = FontWeight.SemiBold,
+                    TextWrapping = TextWrapping.Wrap,
+                };
+                var meta = new TextBlock
+                {
+                    Text = string.Join(" · ", new[]
+                    {
+                        CoreTools.Translate("Repository: {0}", mapping.PackageId),
+                        string.IsNullOrWhiteSpace(mapping.Tag) ? null : CoreTools.Translate("Release: {0}", mapping.Tag),
+                        string.IsNullOrWhiteSpace(mapping.AssetName) ? null : CoreTools.Translate("Installer: {0}", mapping.AssetName),
+                    }.Where(value => !string.IsNullOrWhiteSpace(value))),
+                    FontSize = 12,
+                    Opacity = 0.75,
+                    TextWrapping = TextWrapping.Wrap,
+                };
+                var repo = new TextBox
+                {
+                    Name = $"GitHubMappingRepo{index}",
+                    Text = mapping.PackageId,
+                    PlaceholderText = CoreTools.Translate("owner/repo"),
+                };
+                AutomationProperties.SetName(repo, CoreTools.Translate("GitHub repository (owner/repo)"));
+                var pattern = new TextBox
+                {
+                    Name = $"GitHubMappingPattern{index}",
+                    Text = PatternFor(mapping),
+                };
+                AutomationProperties.SetName(pattern, CoreTools.Translate("Installer asset pattern"));
+                var save = MappingButton($"GitHubMappingSave{index}", CoreTools.Translate("Save mapping"));
+                var remove = MappingButton($"GitHubMappingRemove{index}", CoreTools.Translate("Remove takeover"));
+                var rowStatus = new TextBlock
+                {
+                    Name = $"GitHubMappingRowStatus{index}",
+                    FontSize = 12,
+                    TextWrapping = TextWrapping.Wrap,
+                };
+                var editors = new Grid { ColumnDefinitions = new ColumnDefinitions("*,110"), ColumnSpacing = 8 };
+                editors.Children.Add(repo);
+                Grid.SetColumn(pattern, 1);
+                editors.Children.Add(pattern);
+                var actions = new WrapPanel { ItemSpacing = 8, LineSpacing = 6, Children = { save, remove } };
+                var row = new StackPanel
+                {
+                    Spacing = 4,
+                    Margin = new Thickness(0, 2, 0, 6),
+                    Children = { name, meta, editors, actions, rowStatus },
+                };
+                rowsPanel.Children.Add(row);
+                rows.Add((mapping, repo, pattern, rowStatus, row));
+
+                save.Click += async (_, _) =>
+                {
+                    if (busy) return;
+                    busy = true;
+                    rowsPanel.IsEnabled = false;
+                    rowStatus.Text = CoreTools.Translate("Updating mapping...");
+                    var result = await GitHubAdoption.ChangeMappingAsync(
+                        mapping.PackageId,
+                        repo.Text?.Trim() ?? string.Empty,
+                        pattern.Text);
+                    rowStatus.Text = result.Message;
+                    if (result.Success)
+                    {
+                        await ReloadInstalledAsync();
+                        onCandidatesChanged?.Invoke();
+                        Refresh();
+                    }
+                    rowsPanel.IsEnabled = true;
+                    busy = false;
+                };
+                remove.Click += async (_, _) =>
+                {
+                    if (busy) return;
+                    busy = true;
+                    rowsPanel.IsEnabled = false;
+                    var result = GitHubAdoption.RemoveMapping(mapping.PackageId);
+                    if (result.Success)
+                    {
+                        status.Text = result.Message;
+                        await ReloadInstalledAsync();
+                        onCandidatesChanged?.Invoke();
+                        Refresh();
+                    }
+                    else
+                    {
+                        rowStatus.Text = result.Message;
+                    }
+                    rowsPanel.IsEnabled = true;
+                    busy = false;
+                };
+            }
+        }
+
+        refreshMappings = Refresh;
+        Refresh();
+        return new SettingsCard
+        {
+            Header = CoreTools.Translate("Taken-over GitHub Releases programs"),
+            Description = content,
+            CornerRadius = new CornerRadius(0, 0, 8, 8),
+            BorderThickness = new Thickness(1, 0, 1, 1),
+        };
     }
 
     private SettingsCard BuildGitHubAuthCard()
@@ -1117,13 +1320,14 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
 
         var signInDevice = ActionButton("GitHubDeviceSignIn", CoreTools.Translate("Sign in with GitHub"));
         var signInGh = ActionButton("GitHubCliSignIn", CoreTools.Translate("Use GitHub CLI login"));
+        var patToggle = ActionButton("GitHubPatToggle", CoreTools.Translate("Use personal access token"));
         var signOut = ActionButton("GitHubSignOut", CoreTools.Translate("Sign out"));
         var cancel = ActionButton("GitHubCancelSignIn", CoreTools.Translate("Cancel"));
         var buttonRow = new WrapPanel
         {
             ItemSpacing = 8,
             LineSpacing = 6,
-            Children = { signInDevice, signInGh, signOut, cancel },
+            Children = { signInDevice, signInGh, patToggle, signOut, cancel },
         };
         var patLabel = new TextBlock
         {
@@ -1141,12 +1345,29 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
         };
         AutomationProperties.SetName(patBox, patBox.PlaceholderText!);
         var signInPat = ActionButton("GitHubPatSignIn", CoreTools.Translate("Sign in with token"));
+        var patPanel = new StackPanel
+        {
+            Name = "GitHubPatPanel",
+            Spacing = 6,
+            IsVisible = false,
+            Children = { patLabel, patBox, signInPat },
+        };
         var content = new StackPanel
         {
             Margin = new Thickness(0, 6, 0, 4),
             Spacing = 8,
-            Children = { status, error, detail, buttonRow, devicePanel, patLabel, patBox, signInPat },
+            Children = { status, error, detail, buttonRow, devicePanel, patPanel },
         };
+
+        void UpdatePatToggleText()
+        {
+            string label = patPanel.IsVisible
+                ? CoreTools.Translate("Hide personal access token")
+                : CoreTools.Translate("Use personal access token");
+            if (patToggle.Content is TextBlock text)
+                text.Text = label;
+            AutomationProperties.SetName(patToggle, label);
+        }
 
         void ShowError(string? message)
         {
@@ -1158,7 +1379,7 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
         {
             bool busy = active is not null;
             signInDevice.IsEnabled = !busy && deviceConfigured;
-            signInGh.IsEnabled = signInPat.IsEnabled = patBox.IsEnabled = !busy;
+            signInGh.IsEnabled = patToggle.IsEnabled = signInPat.IsEnabled = patBox.IsEnabled = !busy;
             signOut.IsEnabled = GitHubReleasesAuth.GetConfiguredMode() != GitHubAuthMode.Anonymous;
             cancel.IsVisible = busy;
         }
@@ -1174,20 +1395,25 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
                 return;
             }
 
-            if (mode == GitHubAuthMode.GhCli)
-            {
-                status.Text = CoreTools.Translate("Configured to use the current GitHub CLI account.");
-                return;
-            }
-
             status.Text = CoreTools.Translate("Please wait...");
             bool available = await Task.Run(() => GitHubReleasesAuth.ResolveToken() is not null);
             if (version != statusVersion) return;
-            string? login = GitHubReleasesAuth.GetStoredLogin();
-            status.Text = available
-                ? CoreTools.Translate("Signed in as @{0} ({1}). GitHub allows 5,000 authenticated API requests per hour.",
-                    string.IsNullOrWhiteSpace(login) ? CoreTools.Translate("unknown user") : login, mode)
-                : CoreTools.Translate("GitHub credentials are unavailable. Sign in again or sign out to use anonymous access.");
+            if (!available)
+            {
+                status.Text = CoreTools.Translate("GitHub credentials are unavailable. Sign in again or sign out to use anonymous access.");
+                return;
+            }
+            var user = await GitHubReleasesAuth.GetSignedInUserAsync();
+            if (version != statusVersion) return;
+            string? login = user?.Login ?? GitHubReleasesAuth.GetStoredLogin();
+            if (!string.IsNullOrWhiteSpace(login) && !string.IsNullOrWhiteSpace(user?.Name))
+                status.Text = CoreTools.Translate("Signed in as @{0} ({1}) · {2}", login, user!.Value.Name, mode);
+            else if (!string.IsNullOrWhiteSpace(login))
+                status.Text = CoreTools.Translate("Signed in as @{0} · {1}", login, mode);
+            else if (mode == GitHubAuthMode.GhCli)
+                status.Text = CoreTools.Translate("Signed in with the current GitHub CLI account.");
+            else
+                status.Text = CoreTools.Translate("Signed in.");
         }
 
         void ClearDeviceCode()
@@ -1205,6 +1431,8 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
             pending?.Cancel();
             ClearDeviceCode();
             patBox.Text = string.Empty;
+            patPanel.IsVisible = false;
+            UpdatePatToggleText();
             ShowError(null);
             UpdateButtons();
         }
@@ -1232,7 +1460,12 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
             ClearDeviceCode();
             ShowError(failure);
             if (failure is null)
+            {
+                patPanel.IsVisible = false;
+                patBox.Text = string.Empty;
+                UpdatePatToggleText();
                 _ = ViewModel.ReloadManagerCommand.ExecuteAsync(null);
+            }
             await RefreshStatusAsync();
         }
 
@@ -1297,6 +1530,14 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
             await GitHubReleasesAuth.Default.LoginWithPatAsync(token, ct);
             return null;
         });
+        patToggle.Click += (_, _) =>
+        {
+            patPanel.IsVisible = !patPanel.IsVisible;
+            if (!patPanel.IsVisible)
+                patBox.Text = string.Empty;
+            UpdatePatToggleText();
+            UpdateButtons();
+        };
         cancel.Click += async (_, _) =>
         {
             StopSignIn();
@@ -1321,6 +1562,7 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
             if (ExtraControls.IsEnabled) await RefreshStatusAsync();
             else StopSignIn();
         };
+        UpdatePatToggleText();
         UpdateButtons();
 
         return new SettingsCard

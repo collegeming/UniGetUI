@@ -31,6 +31,15 @@ public sealed record GitHubAdoptionSuggestion(
 /// <summary>The outcome of taking over one local program.</summary>
 public sealed record GitHubAdoptionResult(bool Success, string Message);
 
+/// <summary>An existing GitHub Releases mapping that can be viewed, changed or removed in settings.</summary>
+public sealed record GitHubManagedMapping(
+    string PackageId,
+    string? DisplayName,
+    string? DisplayVersion,
+    string? Tag,
+    string? AssetName,
+    DateTimeOffset InstalledAt);
+
 /// <summary>
 /// Lets a user map programs that were installed by hand from GitHub Releases to a GitHub repository.
 /// The user confirms every mapping; no receipt is written until AdoptAsync is called.
@@ -43,6 +52,107 @@ public static class GitHubAdoption
 
     public static IReadOnlyList<GitHubAdoptionCandidate> Scan(IEnumerable<IPackage> installedPackages) =>
         Scan(installedPackages, ArpEntries.Read(), GitHubReceipts.Load());
+
+    public static IReadOnlyList<GitHubManagedMapping> ListMappings()
+    {
+        try
+        {
+            return GitHubReceipts.Load()
+                .Select(receipt => new GitHubManagedMapping(
+                    receipt.PackageId,
+                    receipt.DisplayName,
+                    receipt.DisplayVersion,
+                    receipt.Tag,
+                    receipt.AssetName,
+                    receipt.InstalledAt))
+                .OrderBy(mapping => mapping.DisplayName ?? mapping.PackageId, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(mapping => mapping.PackageId, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"Could not list GitHub Releases mappings: {ex.Message}");
+            return [];
+        }
+    }
+
+    /// <summary>Removes only the GitHub mapping; the installed program itself is left untouched.</summary>
+    public static GitHubAdoptionResult RemoveMapping(string packageId)
+    {
+        try
+        {
+            var receipts = GitHubReceipts.Load();
+            GitHubReceipt receipt = receipts.FirstOrDefault(item =>
+                string.Equals(item.PackageId, packageId, StringComparison.OrdinalIgnoreCase))
+                ?? throw new InvalidOperationException("Mapping not found.");
+            GitHubReceipts.Remove(packageId);
+            return new(true, CoreTools.Translate(
+                "Removed the GitHub mapping for {0}. The program stays installed and will appear as a Local PC candidate again.",
+                receipt.DisplayName ?? packageId));
+        }
+        catch (Exception ex)
+        {
+            Logger.Warn($"Could not remove GitHub mapping {packageId}: {ex.Message}");
+            return new(false, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Replaces an existing mapping with a newly validated repository/asset choice. The old receipt
+    /// is restored when the new choice cannot be validated, so a typo does not drop the mapping.
+    /// </summary>
+    public static async Task<GitHubAdoptionResult> ChangeMappingAsync(
+        string oldPackageId,
+        string repository,
+        string? assetPattern = null,
+        CancellationToken cancellationToken = default)
+    {
+        GitHubReceipt? old;
+        try
+        {
+            old = GitHubReceipts.Load().FirstOrDefault(receipt =>
+                string.Equals(receipt.PackageId, oldPackageId, StringComparison.OrdinalIgnoreCase));
+        }
+        catch (Exception ex)
+        {
+            return new(false, ex.Message);
+        }
+        if (old is null)
+            return new(false, CoreTools.Translate("The GitHub mapping no longer exists. Refresh the list."));
+
+        ArpEntry? arpEntry = ArpEntries.Read().FirstOrDefault(entry =>
+            entry.Location is { } location
+            && !string.IsNullOrWhiteSpace(old.ArpKey)
+            && string.Equals(location.Key, old.ArpKey, StringComparison.OrdinalIgnoreCase)
+            && entry.PerMachine == old.ArpPerMachine);
+        if (arpEntry?.Location is null)
+            return new(false, CoreTools.Translate("This program is no longer listed in Apps and Features. Rescan and try again."));
+
+        var candidate = new GitHubAdoptionCandidate(
+            arpEntry.Location,
+            arpEntry.DisplayName ?? old.DisplayName ?? old.PackageId,
+            (arpEntry.DisplayVersion ?? old.DisplayVersion ?? string.Empty).Trim(),
+            arpEntry.Publisher ?? old.Publisher,
+            arpEntry.PerMachine,
+            arpEntry.InstallLocation ?? old.ActualInstallLocation,
+            arpEntry.WindowsInstaller);
+
+        GitHubReceipts.Remove(oldPackageId);
+        GitHubAdoptionResult result = await AdoptAsync(candidate, repository, assetPattern, cancellationToken)
+            .ConfigureAwait(false);
+        if (!result.Success)
+        {
+            try
+            {
+                GitHubReceipts.Record(old);
+            }
+            catch (Exception restoreError)
+            {
+                Logger.Warn($"Could not restore GitHub mapping {oldPackageId} after a failed change: {restoreError.Message}");
+            }
+        }
+        return result;
+    }
 
     internal static IReadOnlyList<GitHubAdoptionCandidate> Scan(
         IEnumerable<IPackage> installedPackages,

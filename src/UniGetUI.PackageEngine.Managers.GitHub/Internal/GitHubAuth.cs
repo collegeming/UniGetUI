@@ -198,6 +198,26 @@ public sealed class GitHubAuthService
         ? string.Empty
         : Settings.GetValue(Settings.K.GitHubAuthLogin);
 
+    /// <summary>Reads the account behind the currently configured credentials, if GitHub is reachable.</summary>
+    public static async Task<(string Login, string? Name)?> GetSignedInUserAsync(
+        CancellationToken ct = default)
+    {
+        if (GetConfiguredMode() == GitHubAuthMode.Anonymous || ResolveToken() is null)
+            return null;
+        try
+        {
+            using GitHubApiClient api = GitHub.CreateApiClient();
+            GitHubUser user = await api.GetUserAsync(ct).ConfigureAwait(false);
+            return string.IsNullOrWhiteSpace(user.Login)
+                ? null
+                : (user.Login, string.IsNullOrWhiteSpace(user.Name) ? null : user.Name);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
     public static void SetStoredLogin(string? login)
     {
         Settings.SetValue(Settings.K.GitHubAuthLogin,

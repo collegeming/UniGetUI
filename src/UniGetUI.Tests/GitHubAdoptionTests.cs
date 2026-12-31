@@ -313,6 +313,48 @@ public sealed class GitHubAdoptionTests : IDisposable
             uri.Query.Contains("tbrowser", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Fact]
+    public void RemoveMappingRemovesTheReceiptWithoutTouchingTheInstalledProgram()
+    {
+        GitHubReceipts.Record(new GitHubReceipt
+        {
+            PackageId = "owner/tool",
+            DisplayName = "Tool",
+            ArpKey = Key,
+            ArpPerMachine = true,
+        });
+        Assert.Single(GitHubAdoption.ListMappings());
+
+        var result = GitHubAdoption.RemoveMapping("owner/tool");
+
+        Assert.True(result.Success, result.Message);
+        Assert.Empty(GitHubReceipts.Load());
+        Assert.Empty(GitHubAdoption.ListMappings());
+    }
+
+    [Fact]
+    public async Task ChangeMappingRestoresTheOldReceiptWhenTheNewRepositoryIsInvalid()
+    {
+        var arpEntry = Entry(Key, "Tool", "1.0.0", "Tool Publisher");
+        ArpEntries.Source = () => [arpEntry];
+        var oldReceipt = new GitHubReceipt
+        {
+            PackageId = "owner/tool",
+            CanonicalFullName = "owner/tool",
+            DisplayName = "Tool",
+            DisplayVersion = "1.0.0",
+            NormalizedVersion = "1.0.0",
+            ArpKey = Key,
+            ArpPerMachine = true,
+        };
+        GitHubReceipts.Record(oldReceipt);
+
+        var result = await GitHubAdoption.ChangeMappingAsync("owner/tool", "not a repository");
+
+        Assert.False(result.Success);
+        Assert.Equal("owner/tool", Assert.Single(GitHubReceipts.Load()).PackageId);
+    }
+
     private sealed class AdoptionFakeHandler(bool includeNewerRelease = false) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(
