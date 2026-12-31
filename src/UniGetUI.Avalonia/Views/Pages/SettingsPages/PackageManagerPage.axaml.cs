@@ -875,7 +875,7 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
             });
         }
 
-        scanButton.Click += async (_, _) =>
+        async Task ScanAsync(bool refresh)
         {
             if (busy) return;
             busy = true;
@@ -895,7 +895,6 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
                     status.Text = CoreTools.Translate("The installed programs list is not available yet.");
                     return;
                 }
-                bool refresh = refreshBox.IsChecked == true;
                 if (refresh)
                     status.Text = CoreTools.Translate("Reloading installed programs before scanning...");
                 var (installedPackages, incomplete) = await ReadInstalledPackagesAsync(loader, refresh);
@@ -931,7 +930,8 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
                 busy = false;
                 UpdateButtons();
             }
-        };
+        }
+        scanButton.Click += async (_, _) => await ScanAsync(refreshBox.IsChecked == true);
 
         matchButton.Click += async (_, _) =>
         {
@@ -1041,13 +1041,34 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
             UpdateButtons();
         };
 
-        return new SettingsCard
+        var card = new SettingsCard
         {
             Header = CoreTools.Translate("Take over installed programs for GitHub Releases updates"),
             Description = content,
             CornerRadius = new CornerRadius(0),
             BorderThickness = new Thickness(1, 0, 1, 0),
         };
+        bool autoScanStarted = false;
+        async Task AutoScanAsync()
+        {
+            // The settings page may be built before the installed-packages loader exists.
+            for (int attempt = 0; attempt < 20 && InstalledPackagesLoader.Instance is null; attempt++)
+                await Task.Delay(100);
+            if (InstalledPackagesLoader.Instance is null)
+            {
+                status.Text = CoreTools.Translate("The installed programs list is not available yet.");
+                return;
+            }
+            await ScanAsync(refresh: false);
+        }
+        card.AttachedToVisualTree += (_, _) =>
+        {
+            if (autoScanStarted)
+                return;
+            autoScanStarted = true;
+            _ = AutoScanAsync();
+        };
+        return card;
     }
 
     private SettingsCard BuildGitHubAuthCard()
