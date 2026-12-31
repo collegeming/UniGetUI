@@ -22,7 +22,9 @@ using CoreSettings = UniGetUI.Core.SettingsEngine.Settings;
 using CornerRadius = global::Avalonia.CornerRadius;
 using Thickness = global::Avalonia.Thickness;
 #if WINDOWS
+using UniGetUI.PackageEngine.Managers.GitHubManager;
 using UniGetUI.PackageEngine.Managers.GitHubManager.Internal;
+using UniGetUI.PackageEngine.PackageLoader;
 using GitHubReleasesAuth = UniGetUI.PackageEngine.Managers.GitHubManager.Internal.GitHubAuthService;
 #endif
 
@@ -624,6 +626,7 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
                     WarningText = CoreTools.Translate(
                         "Off by default. Unsigned installers can be modified by anyone: turn this on only for publishers you trust. Installers whose signature is invalid, tampered or revoked stay blocked."),
                 });
+                ExtraControls.Children.Add(BuildGitHubAdoptionCard());
                 ExtraControls.Children.Add(BuildGitHubAuthCard());
                 break;
 #endif
@@ -656,6 +659,317 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
     }
 
 #if WINDOWS
+    private sealed class GitHubAdoptionRow
+    {
+        public required GitHubAdoptionCandidate Candidate { get; init; }
+        public required CheckBox Select { get; init; }
+        public required TextBox Repository { get; init; }
+        public required TextBox AssetPattern { get; init; }
+        public required TextBlock Status { get; init; }
+    }
+
+    private static async Task<IReadOnlyList<IPackage>> WaitForInstalledPackagesAsync(InstalledPackagesLoader loader)
+    {
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            if (loader.IsLoading)
+            {
+                await loader.WaitForCurrentLoadAsync();
+                continue;
+            }
+            if (loader.IsLoaded)
+                return loader.Packages;
+            await loader.ReloadPackages();
+        }
+        return loader.Packages;
+    }
+
+    private SettingsCard BuildGitHubAdoptionCard()
+    {
+        var status = new TextBlock
+        {
+            Name = "GitHubAdoptStatus",
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 13,
+        };
+        var rowsPanel = new StackPanel { Name = "GitHubAdoptRows", Spacing = 8 };
+        var rows = new List<GitHubAdoptionRow>();
+        bool busy = false;
+
+        static Button ActionButton(string name, string label) => new()
+        {
+            Name = name,
+            Content = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap },
+            [AutomationProperties.NameProperty] = label,
+            HorizontalAlignment = HorizontalAlignment.Left,
+        };
+
+        var scanButton = ActionButton("GitHubAdoptScan", CoreTools.Translate("Scan local programs"));
+        var matchButton = ActionButton("GitHubAdoptMatch", CoreTools.Translate("Match selected"));
+        var confirmButton = ActionButton("GitHubAdoptConfirm", CoreTools.Translate("Take over selected"));
+        matchButton.IsEnabled = false;
+        confirmButton.IsEnabled = false;
+        var buttonRow = new WrapPanel
+        {
+            ItemSpacing = 8,
+            LineSpacing = 6,
+            Children = { scanButton, matchButton, confirmButton },
+        };
+        var explanation = new TextBlock
+        {
+            Text = CoreTools.Translate(
+                "Takes over programs whose source is Local PC (no WinGet, Chocolatey, Scoop or other package manager source). Select programs to match, review or adjust the suggested GitHub repository (owner/repo) and installer asset pattern, then confirm. Taking over creates a GitHub Releases mapping; later updates are checked and installed by the GitHub Releases manager."),
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 12,
+            Opacity = 0.8,
+        };
+        var content = new StackPanel
+        {
+            Margin = new Thickness(0, 6, 0, 4),
+            Spacing = 8,
+            Children = { explanation, buttonRow, status, rowsPanel },
+        };
+
+        void UpdateButtons()
+        {
+            scanButton.IsEnabled = !busy;
+            matchButton.IsEnabled = !busy && rows.Count > 0;
+            confirmButton.IsEnabled = !busy && rows.Count > 0;
+        }
+
+        static string DefaultPattern(GitHubAdoptionCandidate candidate) =>
+            candidate.IsMsi ? "*.msi" : "*.exe";
+
+        void AddRow(GitHubAdoptionCandidate candidate)
+        {
+            int index = rows.Count;
+            var select = new CheckBox { IsChecked = false };
+            AutomationProperties.SetName(select, CoreTools.Translate("Select {0}", candidate.DisplayName));
+            var name = new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(candidate.DisplayVersion)
+                    ? candidate.DisplayName
+                    : $"{candidate.DisplayName}  {candidate.DisplayVersion}",
+                FontWeight = FontWeight.SemiBold,
+                TextWrapping = TextWrapping.Wrap,
+            };
+            var metadata = string.Join(" · ", new[]
+            {
+                candidate.Publisher,
+                candidate.PerMachine ? CoreTools.Translate("Machine") : CoreTools.Translate("User"),
+                candidate.InstallLocation,
+            }.Where(value => !string.IsNullOrWhiteSpace(value)));
+            var meta = new TextBlock
+            {
+                Text = metadata,
+                FontSize = 12,
+                Opacity = 0.75,
+                TextWrapping = TextWrapping.Wrap,
+            };
+            var repo = new TextBox
+            {
+                Name = $"GitHubAdoptRepo{index}",
+                PlaceholderText = CoreTools.Translate("owner/repo"),
+                Text = string.Empty,
+            };
+            AutomationProperties.SetName(repo, CoreTools.Translate("GitHub repository (owner/repo)"));
+            var pattern = new TextBox
+            {
+                Name = $"GitHubAdoptPattern{index}",
+                Text = DefaultPattern(candidate),
+            };
+            AutomationProperties.SetName(pattern, CoreTools.Translate("Installer asset pattern"));
+            var rowStatus = new TextBlock
+            {
+                Name = $"GitHubAdoptRowStatus{index}",
+                Text = CoreTools.Translate("Not matched yet."),
+                FontSize = 12,
+                TextWrapping = TextWrapping.Wrap,
+            };
+            var header = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 8 };
+            header.Children.Add(select);
+            var titleStack = new StackPanel { Spacing = 2, Children = { name, meta } };
+            Grid.SetColumn(titleStack, 1);
+            header.Children.Add(titleStack);
+            var editors = new Grid { ColumnDefinitions = new ColumnDefinitions("*,110"), ColumnSpacing = 8 };
+            editors.Children.Add(repo);
+            Grid.SetColumn(pattern, 1);
+            editors.Children.Add(pattern);
+            var row = new StackPanel
+            {
+                Spacing = 4,
+                Margin = new Thickness(0, 2, 0, 6),
+                Children = { header, editors, rowStatus },
+            };
+            rowsPanel.Children.Add(row);
+            rows.Add(new GitHubAdoptionRow
+            {
+                Candidate = candidate,
+                Select = select,
+                Repository = repo,
+                AssetPattern = pattern,
+                Status = rowStatus,
+            });
+        }
+
+        scanButton.Click += async (_, _) =>
+        {
+            if (busy) return;
+            busy = true;
+            UpdateButtons();
+            status.Text = CoreTools.Translate("Scanning installed programs...");
+            rows.Clear();
+            rowsPanel.Children.Clear();
+            try
+            {
+                if (InstalledPackagesLoader.Instance is not { } loader)
+                {
+                    status.Text = CoreTools.Translate("The installed programs list is not available yet.");
+                    return;
+                }
+                status.Text = CoreTools.Translate("Reloading installed programs before scanning...");
+                var installedPackages = await WaitForInstalledPackagesAsync(loader);
+                var candidates = await Task.Run(() => GitHubAdoption.Scan(installedPackages));
+                if (candidates.Count == 0)
+                {
+                    status.Text = CoreTools.Translate(
+                        "No Local PC programs were found. Programs managed by WinGet, Chocolatey, Scoop or GitHub Releases are not listed here.");
+                    return;
+                }
+                foreach (var candidate in candidates)
+                    AddRow(candidate);
+                status.Text = CoreTools.Translate(
+                    "Found {0} Local PC program(s). Select the ones to match, then review and confirm.",
+                    candidates.Count);
+            }
+            catch (Exception ex)
+            {
+                status.Text = CoreTools.Translate("Scanning failed: {0}", ex.Message);
+            }
+            finally
+            {
+                busy = false;
+                UpdateButtons();
+            }
+        };
+
+        matchButton.Click += async (_, _) =>
+        {
+            if (busy) return;
+            var selected = rows.Where(row => row.Select.IsChecked == true).ToList();
+            if (selected.Count == 0)
+            {
+                status.Text = CoreTools.Translate("Select at least one program to match.");
+                return;
+            }
+            busy = true;
+            UpdateButtons();
+            int matched = 0;
+            bool rateLimited = false;
+            foreach (var row in selected)
+            {
+                row.Status.Text = CoreTools.Translate("Searching GitHub Releases...");
+                var suggestion = await GitHubAdoption.SuggestAsync(row.Candidate);
+                if (suggestion.RateLimited)
+                {
+                    row.Status.Text = suggestion.Error ?? CoreTools.Translate("GitHub API rate limit reached. Sign in to GitHub or try again later.");
+                    rateLimited = true;
+                    break;
+                }
+                if (!string.IsNullOrWhiteSpace(suggestion.FullName))
+                {
+                    row.Repository.Text = suggestion.FullName;
+                    if (string.IsNullOrWhiteSpace(row.AssetPattern.Text))
+                        row.AssetPattern.Text = DefaultPattern(row.Candidate);
+                    row.Status.Text = CoreTools.Translate(
+                        "Suggestion: {0} ({1}, installer {2}). Review and adjust before taking over.",
+                        suggestion.FullName,
+                        suggestion.TagName,
+                        suggestion.AssetName);
+                    matched++;
+                }
+                else
+                {
+                    row.Status.Text = suggestion.Error is { Length: > 0 } error
+                        ? CoreTools.Translate("Match failed: {0}", error)
+                        : CoreTools.Translate("No automatic match found. Enter owner/repo manually.");
+                }
+            }
+            status.Text = rateLimited
+                ? CoreTools.Translate("Matched {0} of {1} selected program(s) before the GitHub API rate limit was reached.", matched, selected.Count)
+                : CoreTools.Translate("Matched {0} of {1} selected program(s). Review the repositories and click Take over selected.", matched, selected.Count);
+            busy = false;
+            UpdateButtons();
+        };
+
+        confirmButton.Click += async (_, _) =>
+        {
+            if (busy) return;
+            var selected = rows.Where(row => row.Select.IsChecked == true).ToList();
+            if (selected.Count == 0)
+            {
+                status.Text = CoreTools.Translate("Select at least one program to take over.");
+                return;
+            }
+            busy = true;
+            UpdateButtons();
+            int succeeded = 0;
+            int failed = 0;
+            foreach (var row in selected)
+            {
+                string repository = row.Repository.Text?.Trim() ?? string.Empty;
+                if (repository.Length == 0)
+                {
+                    row.Status.Text = CoreTools.Translate("Enter a GitHub repository as owner/repo.");
+                    failed++;
+                    continue;
+                }
+                row.Status.Text = CoreTools.Translate("Verifying repository and installer...");
+                var result = await GitHubAdoption.AdoptAsync(row.Candidate, repository, row.AssetPattern.Text);
+                row.Status.Text = result.Message;
+                if (!result.Success)
+                {
+                    failed++;
+                    continue;
+                }
+                succeeded++;
+                row.Select.IsChecked = false;
+                row.Select.IsEnabled = false;
+                row.Repository.IsEnabled = false;
+                row.AssetPattern.IsEnabled = false;
+            }
+            if (succeeded > 0)
+            {
+                status.Text = failed == 0
+                    ? CoreTools.Translate("Took over {0} program(s). Reloading installed packages...", succeeded)
+                    : CoreTools.Translate("Took over {0} program(s); {1} failed. See the messages in each row.", succeeded, failed);
+                try
+                {
+                    if (InstalledPackagesLoader.Instance is { } loader)
+                        await loader.ReloadPackages();
+                }
+                catch (Exception ex)
+                {
+                    status.Text = CoreTools.Translate("Took over {0} program(s), but reloading installed packages failed: {1}", succeeded, ex.Message);
+                }
+            }
+            else
+            {
+                status.Text = CoreTools.Translate("No program was taken over. Check the messages in each row.");
+            }
+            busy = false;
+            UpdateButtons();
+        };
+
+        return new SettingsCard
+        {
+            Header = CoreTools.Translate("Take over installed programs for GitHub Releases updates"),
+            Description = content,
+            CornerRadius = new CornerRadius(0),
+            BorderThickness = new Thickness(1, 0, 1, 0),
+        };
+    }
+
     private SettingsCard BuildGitHubAuthCard()
     {
         CancellationTokenSource? active = null;

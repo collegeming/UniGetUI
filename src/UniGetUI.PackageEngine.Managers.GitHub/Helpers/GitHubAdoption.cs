@@ -1,0 +1,355 @@
+using System.Text.RegularExpressions;
+using UniGetUI.Core.Logging;
+using UniGetUI.Core.Tools;
+using UniGetUI.PackageEngine.Enums;
+using UniGetUI.PackageEngine.Interfaces;
+using UniGetUI.PackageEngine.Managers.GitHubManager.Internal;
+using UniGetUI.PackageEngine.Managers.WinInstallerManager.Internal;
+using UniGetUI.PackageEngine.PackageClasses;
+using UniGetUI.PackageEngine.Serializable;
+
+namespace UniGetUI.PackageEngine.Managers.GitHubManager;
+
+/// <summary>A local, ARP-only program that can be mapped to a GitHub Releases repository.</summary>
+public sealed record GitHubAdoptionCandidate(
+    ArpInstalledEntry Entry,
+    string DisplayName,
+    string DisplayVersion,
+    string? Publisher,
+    bool PerMachine,
+    string? InstallLocation,
+    bool IsMsi);
+
+/// <summary>A repository suggestion returned by the automatic matcher, before the user confirms it.</summary>
+public sealed record GitHubAdoptionSuggestion(
+    string? FullName,
+    string TagName,
+    string AssetName,
+    bool RateLimited,
+    string? Error);
+
+/// <summary>The outcome of taking over one local program.</summary>
+public sealed record GitHubAdoptionResult(bool Success, string Message);
+
+/// <summary>
+/// Lets a user map programs that were installed by hand from GitHub Releases to a GitHub repository.
+/// The user confirms every mapping; no receipt is written until AdoptAsync is called.
+/// </summary>
+public static class GitHubAdoption
+{
+    private static readonly Regex TrailingParenthetical = new(@"\s*[（(][^）)]*[）)]\s*$", RegexOptions.Compiled);
+    private static readonly Regex TrailingVersion = new(@"\s+v?\d+(?:\.\d+)+\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    public static IReadOnlyList<GitHubAdoptionCandidate> Scan(IEnumerable<IPackage> installedPackages) =>
+        Scan(installedPackages, ArpEntries.Read(), GitHubReceipts.Load());
+
+    internal static IReadOnlyList<GitHubAdoptionCandidate> Scan(
+        IEnumerable<IPackage> installedPackages,
+        IReadOnlyList<ArpEntry> arpEntries,
+        IReadOnlyList<GitHubReceipt> receipts)
+    {
+        var packages = installedPackages as IReadOnlyList<IPackage> ?? installedPackages.ToArray();
+        var localLocations = packages
+            .Where(package => package.Source.IsLocalPcSource && package.InstalledEntry is ArpInstalledEntry)
+            .Select(package => (ArpInstalledEntry)package.InstalledEntry!)
+            .ToArray();
+        if (localLocations.Length == 0)
+            return [];
+
+        var localKeys = localLocations.Select(Key).ToHashSet();
+        // A program already managed by WinGet, Chocolatey, Scoop, Pip, ... is not a Local PC-only program.
+        var otherPackages = packages
+            .Where(package => package.Manager.Id != GitHub.ManagerId && !package.Source.IsLocalPcSource)
+            .ToArray();
+        var otherArpKeys = otherPackages
+            .Where(package => package.InstalledEntry is ArpInstalledEntry)
+            .Select(package => Key((ArpInstalledEntry)package.InstalledEntry!))
+            .ToHashSet();
+        var otherNames = otherPackages
+            .Select(package => NormalizeName(package.Name))
+            .Where(name => name.Length > 0)
+            .ToHashSet();
+        var claimedKeys = receipts
+            .Where(receipt => !string.IsNullOrWhiteSpace(receipt.ArpKey))
+            .Select(receipt => (receipt.ArpKey!.ToUpperInvariant(), receipt.ArpPerMachine))
+            .ToHashSet();
+
+        var seen = new HashSet<(ArpHive, ArpView, string)>();
+        var result = new List<GitHubAdoptionCandidate>();
+        foreach (var arpEntry in arpEntries)
+        {
+            if (arpEntry.Location is not { } location || arpEntry.Hidden)
+                continue;
+            var key = Key(location);
+            if (!localKeys.Contains(key) || !seen.Add(key) || otherArpKeys.Contains(key))
+                continue;
+            if (string.IsNullOrWhiteSpace(arpEntry.DisplayName))
+                continue;
+            if (claimedKeys.Contains((arpEntry.Key.ToUpperInvariant(), arpEntry.PerMachine)))
+                continue;
+            if (otherNames.Contains(NormalizeName(arpEntry.DisplayName)))
+                continue;
+
+            result.Add(new GitHubAdoptionCandidate(
+                location,
+                arpEntry.DisplayName.Trim(),
+                (arpEntry.DisplayVersion ?? string.Empty).Trim(),
+                arpEntry.Publisher?.Trim(),
+                arpEntry.PerMachine,
+                arpEntry.InstallLocation,
+                arpEntry.WindowsInstaller));
+        }
+
+        return result
+            .OrderBy(candidate => candidate.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(candidate => candidate.Entry.Key, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    /// <summary>Searches GitHub repositories and returns the best candidate with a Windows installer in its latest release.</summary>
+    public static async Task<GitHubAdoptionSuggestion> SuggestAsync(
+        GitHubAdoptionCandidate candidate,
+        CancellationToken cancellationToken = default)
+    {
+        string searchName = SearchName(candidate.DisplayName);
+        if (searchName.Length < 2)
+            return new(null, "", "", false, null);
+
+        try
+        {
+            using GitHubApiClient api = GitHub.CreateApiClient();
+            var queries = new List<string> { $"{searchName} in:name" };
+            string compact = searchName.Replace(" ", "", StringComparison.Ordinal);
+            if (compact.Length >= 2 && !compact.Equals(searchName, StringComparison.OrdinalIgnoreCase))
+                queries.Add($"{compact} in:name");
+
+            IReadOnlyList<GitHubRepository> repositories = [];
+            foreach (string query in queries)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                repositories = await api.SearchRepositoriesAsync(query, 10, cancellationToken).ConfigureAwait(false);
+                if (repositories.Any(repository => Score(candidate, repository) > 0))
+                    break;
+            }
+
+            var ranked = repositories
+                .Select(repository => (Repository: repository, Score: Score(candidate, repository)))
+                .Where(match => match.Score > 0 && !string.IsNullOrWhiteSpace(match.Repository.FullName))
+                .OrderByDescending(match => match.Score)
+                .ThenBy(match => match.Repository.FullName.Length)
+                .Take(3);
+
+            foreach (var (repository, _) in ranked)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                string fullName = repository.FullName;
+                if (!GitHub.TryParseRepositoryId(fullName, out _))
+                    continue;
+                IReadOnlyList<GitHubRelease> releases = await api.GetReleasesAsync(fullName, 20, cancellationToken)
+                    .ConfigureAwait(false);
+                GitHubRelease? release = GitHubAssetSelector.SelectRelease(
+                    GitHub.SelectableReleases(releases, includePreReleases: GitHub.IncludePreReleases).ToArray(),
+                    GitHub.IncludePreReleases,
+                    candidate.DisplayVersion);
+                if (release is null)
+                    continue;
+                string repositoryName = string.IsNullOrWhiteSpace(repository.Name)
+                    ? GitHub.RepositoryNameFrom(fullName)
+                    : repository.Name;
+                GitHubReleaseAsset? asset = GitHubAssetSelector.SelectAsset(
+                    release,
+                    repositoryName,
+                    GitHub.Architecture,
+                    DefaultPattern(candidate),
+                    null);
+                if (asset is null)
+                    continue;
+                return new(fullName, release.TagName, asset.Name, false, null);
+            }
+            return new(null, "", "", false, null);
+        }
+        catch (GitHubApiException ex) when (ex.IsRateLimited)
+        {
+            return new(null, "", "", true, CoreTools.Translate("GitHub API rate limit reached. Sign in to GitHub or try again later."));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.Warn($"Could not match local program {candidate.DisplayName} to GitHub Releases: {ex.Message}");
+            return new(null, "", "", false, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Creates the GitHub receipt for a confirmed mapping. The repository and the Windows installer
+    /// asset are re-read from GitHub, so the user may replace the automatic suggestion before confirming.
+    /// </summary>
+    public static async Task<GitHubAdoptionResult> AdoptAsync(
+        GitHubAdoptionCandidate candidate,
+        string repository,
+        string? assetPattern = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (!GitHub.TryParseRepositoryId(repository, out string parsedFullName))
+            return new(false, CoreTools.Translate("Enter a GitHub repository as owner/repo."));
+
+        ArpEntry? arpEntry = ArpEntries.Read().FirstOrDefault(entry =>
+            entry.Location is { } location && SameLocation(location, candidate.Entry));
+        if (arpEntry is null)
+            return new(false, CoreTools.Translate("This program is no longer listed in Apps and Features. Rescan and try again."));
+
+        try
+        {
+            var receipts = GitHubReceipts.Load();
+            if (receipts.FirstOrDefault(receipt =>
+                    !string.IsNullOrWhiteSpace(receipt.ArpKey)
+                    && receipt.ArpPerMachine == arpEntry.PerMachine
+                    && string.Equals(receipt.ArpKey, arpEntry.Key, StringComparison.OrdinalIgnoreCase)) is { } claimed)
+                return new(false, CoreTools.Translate("This program is already mapped to GitHub repository {0}.", claimed.PackageId));
+
+            using GitHubApiClient api = GitHub.CreateApiClient();
+            GitHubRepository repo = await api.GetRepositoryAsync(parsedFullName, cancellationToken).ConfigureAwait(false);
+            string fullName = string.IsNullOrWhiteSpace(repo.FullName) ? parsedFullName : repo.FullName;
+            if (receipts.FirstOrDefault(receipt =>
+                    string.Equals(receipt.PackageId, fullName, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(receipt.CanonicalFullName, fullName, StringComparison.OrdinalIgnoreCase)) is { } existingRepo)
+                return new(false, CoreTools.Translate(
+                    "GitHub repository {0} is already mapped to {1}. Remove that mapping first.",
+                    fullName,
+                    existingRepo.DisplayName ?? existingRepo.PackageId));
+
+            IReadOnlyList<GitHubRelease> releases = await api.GetReleasesAsync(fullName, 50, cancellationToken)
+                .ConfigureAwait(false);
+            string installedVersion = GitHubVersion.Normalize(arpEntry.DisplayVersion);
+            GitHubRelease? release = null;
+            if (installedVersion.Length > 0)
+            {
+                release = GitHub.SelectableReleases(releases, includePreReleases: true, installedVersion)
+                    .FirstOrDefault();
+            }
+            release ??= GitHubAssetSelector.SelectRelease(
+                GitHub.SelectableReleases(releases, includePreReleases: GitHub.IncludePreReleases).ToArray(),
+                GitHub.IncludePreReleases,
+                installedVersion);
+            if (release is null)
+                return new(false, CoreTools.Translate("GitHub repository {0} has no matching release.", fullName));
+
+            string pattern = string.IsNullOrWhiteSpace(assetPattern) ? DefaultPattern(candidate) : assetPattern.Trim();
+            string repositoryName = string.IsNullOrWhiteSpace(repo.Name)
+                ? GitHub.RepositoryNameFrom(fullName)
+                : repo.Name;
+            GitHubReleaseAsset? asset = GitHubAssetSelector.SelectAsset(
+                release,
+                repositoryName,
+                GitHub.Architecture,
+                pattern,
+                null);
+            if (asset is null || string.IsNullOrWhiteSpace(asset.BrowserDownloadUrl))
+                return new(false, CoreTools.Translate(
+                    "Release {0} of {1} has no matching Windows installer for {2}.",
+                    release.TagName,
+                    fullName,
+                    pattern));
+            if (!Uri.TryCreate(asset.BrowserDownloadUrl, UriKind.Absolute, out Uri? assetUri)
+                || !GitHubDownloader.IsAllowedDownloadHost(assetUri))
+                return new(false, CoreTools.Translate("The installer URL of {0} is not a trusted GitHub download address.", asset.Name));
+
+            string normalizedVersion = installedVersion.Length > 0
+                ? installedVersion
+                : GitHub.VersionOf(release);
+            var receipt = new GitHubReceipt
+            {
+                PackageId = fullName,
+                CanonicalFullName = fullName,
+                ReleaseId = release.Id,
+                Tag = release.TagName,
+                NormalizedVersion = normalizedVersion,
+                AssetId = asset.Id,
+                AssetName = asset.Name,
+                AssetSize = asset.Size,
+                Sha256 = GitHubAssetSelector.NormalizeSha256(asset.Digest),
+                InstallerKind = arpEntry.WindowsInstaller ? "msi" : null,
+                ArpKey = arpEntry.Key,
+                ArpPerMachine = arpEntry.PerMachine,
+                ProductCode = arpEntry.WindowsInstaller ? InstallerDetails.Guid(arpEntry.Key) : null,
+                UpgradeCode = null,
+                Publisher = InstallerDetails.Clean(arpEntry.Publisher),
+                Scope = GitHubInstaller.ScopeOf(arpEntry),
+                RequestedInstallLocation = null,
+                ActualInstallLocation = IPackage.NormalizeInstallLocation(arpEntry.InstallLocation),
+                PublishedAt = release.PublishedAt,
+                InstalledAt = DateTimeOffset.UtcNow,
+                DisplayName = arpEntry.DisplayName ?? candidate.DisplayName,
+                DisplayVersion = arpEntry.DisplayVersion,
+            };
+            GitHubReceipts.Record(receipt);
+            return new(true, CoreTools.Translate(
+                "Mapped {0} to {1} ({2}). Future updates are checked by the GitHub Releases manager.",
+                candidate.DisplayName,
+                fullName,
+                release.TagName));
+        }
+        catch (GitHubApiException ex) when (ex.IsRateLimited)
+        {
+            return new(false, CoreTools.Translate("GitHub API rate limit reached. Sign in to GitHub or try again later."));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Logger.Warn($"Could not adopt local program {candidate.DisplayName}: {ex.Message}");
+            return new(false, ex.Message);
+        }
+    }
+
+    private static string DefaultPattern(GitHubAdoptionCandidate candidate) =>
+        candidate.IsMsi ? "*.msi" : "*.exe";
+
+    internal static string SearchName(string displayName)
+    {
+        string text = TrailingParenthetical.Replace(displayName.Trim(), "");
+        return TrailingVersion.Replace(text, "").Trim();
+    }
+
+    internal static string NormalizeName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return string.Empty;
+        var builder = new System.Text.StringBuilder(name.Length);
+        foreach (char ch in name)
+        {
+            if (char.IsLetterOrDigit(ch))
+                builder.Append(char.ToLowerInvariant(ch));
+        }
+        return builder.ToString();
+    }
+
+    private static int Score(GitHubAdoptionCandidate candidate, GitHubRepository repository)
+    {
+        string app = NormalizeName(SearchName(candidate.DisplayName));
+        string repo = NormalizeName(repository.Name);
+        if (app.Length < 2 || repo.Length < 2)
+            return 0;
+        int score;
+        if (app == repo)
+            score = 100;
+        else if (app.Length >= 4 && repo.Length >= 4
+                 && (app.StartsWith(repo, StringComparison.Ordinal) || repo.StartsWith(app, StringComparison.Ordinal)))
+            score = 75;
+        else if (app.Length >= 5 && repo.Length >= 5
+                 && (app.Contains(repo, StringComparison.Ordinal) || repo.Contains(app, StringComparison.Ordinal)))
+            score = 60;
+        else
+            return 0;
+
+        string owner = NormalizeName(repository.Owner?.Login);
+        string publisher = NormalizeName(candidate.Publisher);
+        if (owner.Length >= 2 && publisher.Length >= 2
+            && (publisher == owner || publisher.Contains(owner, StringComparison.Ordinal)))
+            score += 15;
+        return score;
+    }
+
+    private static (ArpHive, ArpView, string) Key(ArpInstalledEntry entry) =>
+        (entry.Hive, entry.View, entry.Key.ToUpperInvariant());
+
+    private static bool SameLocation(ArpInstalledEntry left, ArpInstalledEntry right) =>
+        Key(left) == Key(right);
+}

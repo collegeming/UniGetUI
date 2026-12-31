@@ -2,3 +2,4 @@ using System.Runtime.CompilerServices;
 
 [assembly: InternalsVisibleTo("UniGetUI.PackageEngine.Tests")]
 [assembly: InternalsVisibleTo("UniGetUI.PackageEngine.Managers.GitHub")]
+[assembly: InternalsVisibleTo("UniGetUI.Tests")]

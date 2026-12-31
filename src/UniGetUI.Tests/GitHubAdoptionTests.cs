@@ -1,0 +1,236 @@
+using System.Net;
+using System.Text;
+using UniGetUI.PackageEngine.Classes.Manager;
+using UniGetUI.PackageEngine.Interfaces;
+using UniGetUI.PackageEngine.Managers.GitHubManager;
+using UniGetUI.PackageEngine.Managers.GitHubManager.Internal;
+using UniGetUI.PackageEngine.Managers.NpmManager;
+using UniGetUI.PackageEngine.Managers.WingetManager;
+using UniGetUI.PackageEngine.Managers.WinInstallerManager.Internal;
+using UniGetUI.PackageEngine.PackageClasses;
+
+namespace UniGetUI.Tests;
+
+public sealed class GitHubAdoptionTests : IDisposable
+{
+    private const string Key = "{7A9E4C1B-5F82-4D9E-A3E1-8C4B6D2E9F10}_is1";
+    private const string Digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    private readonly string _root = Directory.CreateTempSubdirectory("UniGetUI-AdoptionTests-").FullName;
+    private readonly Func<IReadOnlyList<ArpEntry>> _oldArp = ArpEntries.Source;
+    private readonly string? _oldReceipts = GitHubReceipts.TestPathOverride;
+    private readonly Func<HttpMessageHandler>? _oldHandler = GitHubApiClient.TestHandlerFactory;
+
+    public GitHubAdoptionTests()
+    {
+        GitHubReceipts.TestPathOverride = Path.Combine(_root, "receipts.json");
+        GitHubApiClient.TestHandlerFactory = null;
+        GitHubApiClient.ClearCache();
+    }
+
+    public void Dispose()
+    {
+        ArpEntries.Source = _oldArp;
+        GitHubReceipts.TestPathOverride = _oldReceipts;
+        GitHubApiClient.TestHandlerFactory = _oldHandler;
+        GitHubApiClient.ClearCache();
+        Directory.Delete(_root, recursive: true);
+    }
+
+    private static ArpEntry Entry(
+        string key,
+        string name,
+        string version,
+        string publisher,
+        bool perMachine = true)
+    {
+        var location = new ArpInstalledEntry(
+            perMachine ? ArpHive.Machine : ArpHive.User,
+            ArpView.Registry64,
+            key);
+        return new ArpEntry(
+            key,
+            perMachine,
+            name,
+            version,
+            publisher,
+            null,
+            null,
+            false,
+            false,
+            [],
+            location,
+            $@"C:\Program Files\{name}");
+    }
+
+    [Fact]
+    public void ScanOnlyReturnsLocalPcProgramsNotManagedElsewhereOrAlreadyMapped()
+    {
+        var winget = new WinGet();
+        var npm = new Npm();
+        var localKey = "{aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa}_is1";
+        var otherManagerKey = "{bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb}_is1";
+        var claimedKey = "{cccccccc-cccc-4ccc-8ccc-cccccccccccc}_is1";
+        var equallyNamedKey = "{dddddddd-dddd-4ddd-8ddd-dddddddddddd}_is1";
+        var orphanKey = "{eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee}_is1";
+
+        var localEntry = Entry(localKey, "Local Tool", "1.0", "Local Publisher");
+        var claimedEntry = Entry(claimedKey, "Claimed Tool", "2.0", "Claimed Publisher");
+        ArpEntry[] arpEntries =
+        [
+            localEntry,
+            Entry(otherManagerKey, "Other Manager Tool", "1.0", "Other"),
+            claimedEntry,
+            Entry(equallyNamedKey, "Npm Tool", "1.0", "Npm Publisher"),
+            Entry(orphanKey, "Orphan Tool", "1.0", "Orphan"),
+        ];
+        ArpEntries.Source = () => arpEntries;
+
+        var packages = new List<IPackage>
+        {
+            new Package("Local Tool", @"ARP\Machine\X64\" + localKey, "1.0", winget.LocalPcSource, winget)
+            {
+                InstalledEntry = localEntry.Location,
+            },
+            new Package("Claimed Tool", @"ARP\Machine\X64\" + claimedKey, "2.0", winget.LocalPcSource, winget)
+            {
+                InstalledEntry = claimedEntry.Location,
+            },
+            new Package("Other Manager Tool", @"ARP\Machine\X64\" + otherManagerKey, "1.0", winget.LocalPcSource, winget)
+            {
+                InstalledEntry = Entry(otherManagerKey, "Other Manager Tool", "1.0", "Other").Location,
+            },
+            new Package("Other Manager Tool", "other-manager-tool", "1.0", npm.DefaultSource, npm),
+            new Package("Npm Tool", "npm-tool", "1.0", npm.DefaultSource, npm),
+        };
+        GitHubReceipt[] receipts =
+        [
+            new GitHubReceipt
+            {
+                PackageId = "owner/Claimed-Tool",
+                ArpKey = claimedKey,
+                ArpPerMachine = true,
+            },
+        ];
+
+        var candidates = GitHubAdoption.Scan(packages, arpEntries, receipts);
+
+        var only = Assert.Single(candidates);
+        Assert.Equal("Local Tool", only.DisplayName);
+        Assert.Equal(localEntry.Location, only.Entry);
+        Assert.True(only.PerMachine);
+        Assert.False(only.IsMsi);
+    }
+
+    [Fact]
+    public async Task SuggestMatchesRepositoryByNameAndOffersItsWindowsInstaller()
+    {
+        var candidate = new GitHubAdoptionCandidate(
+            new ArpInstalledEntry(ArpHive.Machine, ArpView.Registry64, Key),
+            "FluidCursor",
+            "2.7.0",
+            "FluidCursor Contributors",
+            true,
+            @"C:\Program Files\FluidCursor",
+            false);
+        GitHubApiClient.TestHandlerFactory = () => new AdoptionFakeHandler();
+
+        var suggestion = await GitHubAdoption.SuggestAsync(candidate);
+
+        Assert.False(suggestion.RateLimited);
+        Assert.Equal("lyfiiu/FluidCursor", suggestion.FullName);
+        Assert.Equal("v2.7.0", suggestion.TagName);
+        Assert.Equal("FluidCursor-win64-setup.exe", suggestion.AssetName);
+        Assert.Null(suggestion.Error);
+    }
+
+    [Fact]
+    public async Task AdoptCreatesAReceiptForTheConfirmedRepositoryAndArpEntry()
+    {
+        var arpEntry = Entry(Key, "FluidCursor", "2.7.0", "FluidCursor Contributors");
+        ArpEntries.Source = () => [arpEntry];
+        GitHubApiClient.TestHandlerFactory = () => new AdoptionFakeHandler();
+        var candidate = new GitHubAdoptionCandidate(
+            arpEntry.Location!,
+            "FluidCursor",
+            "2.7.0",
+            "FluidCursor Contributors",
+            true,
+            arpEntry.InstallLocation,
+            false);
+
+        var result = await GitHubAdoption.AdoptAsync(candidate, "lyfiiu/FluidCursor");
+
+        Assert.True(result.Success, result.Message);
+        var receipt = Assert.Single(GitHubReceipts.Load());
+        Assert.Equal("lyfiiu/FluidCursor", receipt.PackageId);
+        Assert.Equal("v2.7.0", receipt.Tag);
+        Assert.Equal("2.7.0", receipt.NormalizedVersion);
+        Assert.Equal("FluidCursor-win64-setup.exe", receipt.AssetName);
+        Assert.Equal("FluidCursor", receipt.DisplayName);
+        Assert.Equal("2.7.0", receipt.DisplayVersion);
+        Assert.Equal(Key, receipt.ArpKey);
+        Assert.True(receipt.ArpPerMachine);
+        Assert.Equal("machine", receipt.Scope);
+        Assert.Equal("FluidCursor Contributors", receipt.Publisher);
+        Assert.Equal($"sha256:{Digest["sha256:".Length..]}", $"sha256:{receipt.Sha256}");
+        Assert.Equal(arpEntry.InstallLocation, receipt.ActualInstallLocation);
+    }
+
+    [Fact]
+    public async Task AdoptRejectsAnAlreadyMappedArpEntryAndWritesNothing()
+    {
+        var arpEntry = Entry(Key, "FluidCursor", "2.7.0", "FluidCursor Contributors");
+        ArpEntries.Source = () => [arpEntry];
+        GitHubReceipts.Record(new GitHubReceipt
+        {
+            PackageId = "other/FluidCursor",
+            ArpKey = Key,
+            ArpPerMachine = true,
+        });
+        var candidate = new GitHubAdoptionCandidate(
+            arpEntry.Location!,
+            "FluidCursor",
+            "2.7.0",
+            "FluidCursor Contributors",
+            true,
+            arpEntry.InstallLocation,
+            false);
+
+        var result = await GitHubAdoption.AdoptAsync(candidate, "lyfiiu/FluidCursor");
+
+        Assert.False(result.Success);
+        Assert.Equal("other/FluidCursor", Assert.Single(GitHubReceipts.Load()).PackageId);
+    }
+
+    private sealed class AdoptionFakeHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            string path = request.RequestUri?.AbsolutePath ?? string.Empty;
+            string json;
+            if (path.Equals("/repos/lyfiiu/FluidCursor", StringComparison.OrdinalIgnoreCase))
+                json = """
+                    {"full_name":"lyfiiu/FluidCursor","name":"FluidCursor","description":"Cursor app","owner":{"login":"lyfiiu"},"html_url":"https://github.com/lyfiiu/FluidCursor"}
+                    """;
+            else if (path.Equals("/search/repositories", StringComparison.OrdinalIgnoreCase))
+                json = """
+                    {"total_count":1,"items":[{"full_name":"lyfiiu/FluidCursor","name":"FluidCursor","description":"Cursor app","owner":{"login":"lyfiiu"},"html_url":"https://github.com/lyfiiu/FluidCursor"}]}
+                    """;
+            else if (path.Equals("/repos/lyfiiu/FluidCursor/releases", StringComparison.OrdinalIgnoreCase))
+                json = """
+                    [{"id":504073148,"tag_name":"v2.7.0","name":"FluidCursor v2.7.0","draft":false,"prerelease":false,"published_at":"2026-12-30T14:46:48Z","html_url":"https://github.com/lyfiiu/FluidCursor/releases/tag/v2.7.0","assets":[{"id":972255364,"name":"FluidCursor-win64-setup.exe","size":2732792,"browser_download_url":"https://github.com/lyfiiu/FluidCursor/releases/download/v2.7.0/FluidCursor-win64-setup.exe","digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}]}]
+                    """;
+            else
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound)
+                {
+                    Content = new StringContent("""{"message":"Not Found"}""", Encoding.UTF8, "application/json"),
+                });
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, Encoding.UTF8, "application/json"),
+            });
+        }
+    }
+}
