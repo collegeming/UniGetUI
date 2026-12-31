@@ -254,6 +254,37 @@ public sealed class GitHubAdoptionTests : IDisposable
         Assert.Equal("2.8.0", update.NewVersionString);
     }
 
+    [Fact]
+    public async Task SuggestFindsAPulseRepositoryBeyondTheFirstThreeAndBreaksAnAssetTie()
+    {
+        var candidate = new GitHubAdoptionCandidate(
+            new ArpInstalledEntry(ArpHive.Machine, ArpView.Registry64, Key),
+            "Pulse 1.0.64",
+            "1.0.64",
+            null,
+            true,
+            @"E:\SoftWare\Pulse",
+            false);
+        GitHubApiClient.TestHandlerFactory = () => new PulseFakeHandler();
+
+        var suggestion = await GitHubAdoption.SuggestAsync(candidate);
+
+        Assert.False(suggestion.RateLimited);
+        Assert.Equal("jimmgreen/pulse", suggestion.FullName);
+        Assert.Equal("v1.0.64", suggestion.TagName);
+        Assert.Equal("PulseSetup-1.0.64.exe", suggestion.AssetName);
+        Assert.Null(suggestion.Error);
+
+        var arpEntry = Entry(Key, "Pulse 1.0.64", "1.0.64", "");
+        arpEntry = arpEntry with { Publisher = null, InstallLocation = @"E:\SoftWare\Pulse" };
+        ArpEntries.Source = () => [arpEntry];
+        var adopted = await GitHubAdoption.AdoptAsync(
+            candidate with { Entry = arpEntry.Location!, Publisher = null, InstallLocation = @"E:\SoftWare\Pulse" },
+            "jimmgreen/pulse");
+        Assert.True(adopted.Success, adopted.Message);
+        Assert.Equal("PulseSetup-1.0.64.exe", Assert.Single(GitHubReceipts.Load()).AssetName);
+    }
+
     private sealed class AdoptionFakeHandler(bool includeNewerRelease = false) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(
@@ -284,6 +315,50 @@ public sealed class GitHubAdoptionTests : IDisposable
                     Content = new StringContent("""{"message":"Not Found"}""", Encoding.UTF8, "application/json"),
                 });
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, Encoding.UTF8, "application/json"),
+            });
+        }
+    }
+
+    private sealed class PulseFakeHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            string path = request.RequestUri?.AbsolutePath ?? string.Empty;
+            string json;
+            HttpStatusCode status = HttpStatusCode.OK;
+            if (path.Equals("/search/repositories", StringComparison.OrdinalIgnoreCase))
+                json = """
+                    {"total_count":4,"items":[
+                      {"full_name":"aaa/pulse","name":"pulse","description":"first","owner":{"login":"aaa"}},
+                      {"full_name":"bbb/pulse","name":"pulse","description":"second","owner":{"login":"bbb"}},
+                      {"full_name":"ccc/pulse","name":"pulse","description":"third","owner":{"login":"ccc"}},
+                      {"full_name":"jimmgreen/pulse","name":"pulse","description":"Pulse file manager","owner":{"login":"jimmgreen"}}
+                    ]}
+                    """;
+            else if (path.Equals("/repos/jimmgreen/pulse", StringComparison.OrdinalIgnoreCase))
+                json = """
+                    {"full_name":"jimmgreen/pulse","name":"pulse","description":"Pulse file manager","owner":{"login":"jimmgreen"},"html_url":"https://github.com/jimmgreen/pulse"}
+                    """;
+            else if (path.Equals("/repos/jimmgreen/pulse/releases", StringComparison.OrdinalIgnoreCase))
+                json = """
+                    [{"id":501,"tag_name":"v1.0.64","name":"Pulse 1.0.64","draft":false,"prerelease":false,"published_at":"2026-12-17T00:00:00Z","html_url":"https://github.com/jimmgreen/pulse/releases/tag/v1.0.64","assets":[
+                      {"id":600,"name":"PulseSetup-1.0.64-win81.exe","size":3000,"browser_download_url":"https://github.com/jimmgreen/pulse/releases/download/v1.0.64/PulseSetup-1.0.64-win81.exe","digest":"sha256:1111111111111111111111111111111111111111111111111111111111111111"},
+                      {"id":601,"name":"PulseSetup-1.0.64.exe","size":3001,"browser_download_url":"https://github.com/jimmgreen/pulse/releases/download/v1.0.64/PulseSetup-1.0.64.exe","digest":"sha256:2222222222222222222222222222222222222222222222222222222222222222"}
+                    ]}]
+                    """;
+            else if (path.StartsWith("/repos/", StringComparison.OrdinalIgnoreCase)
+                     && path.EndsWith("/releases", StringComparison.OrdinalIgnoreCase))
+                json = "[]";
+            else
+            {
+                status = HttpStatusCode.NotFound;
+                json = """{"message":"Not Found"}""";
+            }
+            return Task.FromResult(new HttpResponseMessage(status)
             {
                 Content = new StringContent(json, Encoding.UTF8, "application/json"),
             });

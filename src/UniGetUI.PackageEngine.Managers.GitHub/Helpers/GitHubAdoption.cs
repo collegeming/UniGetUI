@@ -127,46 +127,73 @@ public static class GitHubAdoption
             foreach (string query in queries)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                repositories = await api.SearchRepositoriesAsync(query, 10, cancellationToken).ConfigureAwait(false);
+                repositories = await api.SearchRepositoriesAsync(query, 30, cancellationToken).ConfigureAwait(false);
                 if (repositories.Any(repository => Score(candidate, repository) > 0))
                     break;
             }
 
             var ranked = repositories
-                .Select(repository => (Repository: repository, Score: Score(candidate, repository)))
+                .Select(repository => (Repository: repository, Score: PreliminaryScore(candidate, repository)))
                 .Where(match => match.Score > 0 && !string.IsNullOrWhiteSpace(match.Repository.FullName))
                 .OrderByDescending(match => match.Score)
                 .ThenBy(match => match.Repository.FullName.Length)
-                .Take(3);
+                .Take(8)
+                .ToArray();
 
-            foreach (var (repository, _) in ranked)
+            GitHubAdoptionSuggestion? best = null;
+            int bestRank = int.MinValue;
+            string installedVersion = GitHubVersion.Normalize(candidate.DisplayVersion);
+            foreach (var (repository, baseScore) in ranked)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 string fullName = repository.FullName;
                 if (!GitHub.TryParseRepositoryId(fullName, out _))
                     continue;
-                IReadOnlyList<GitHubRelease> releases = await api.GetReleasesAsync(fullName, 20, cancellationToken)
-                    .ConfigureAwait(false);
+                IReadOnlyList<GitHubRelease> releases;
+                try
+                {
+                    releases = await api.GetReleasesAsync(fullName, 20, cancellationToken).ConfigureAwait(false);
+                }
+                catch (GitHubApiException ex) when (ex.StatusCode == 404)
+                {
+                    continue;
+                }
+                if (releases.Count == 0)
+                    continue;
+
+                // A repository with a release matching the installed version is much stronger evidence
+                // than a repository with the same name only.
+                GitHubRelease? exactRelease = installedVersion.Length > 0
+                    ? GitHub.SelectableReleases(releases, includePreReleases: true, installedVersion)
+                        .FirstOrDefault()
+                    : null;
                 GitHubRelease? release = GitHubAssetSelector.SelectRelease(
                     GitHub.SelectableReleases(releases, includePreReleases: GitHub.IncludePreReleases).ToArray(),
                     GitHub.IncludePreReleases,
-                    candidate.DisplayVersion);
+                    installedVersion);
+                release = exactRelease ?? release;
                 if (release is null)
                     continue;
                 string repositoryName = string.IsNullOrWhiteSpace(repository.Name)
                     ? GitHub.RepositoryNameFrom(fullName)
                     : repository.Name;
-                GitHubReleaseAsset? asset = GitHubAssetSelector.SelectAsset(
+                GitHubReleaseAsset? asset = SelectAssetForAdoption(
                     release,
                     repositoryName,
-                    GitHub.Architecture,
-                    DefaultPattern(candidate),
-                    null);
+                    candidate,
+                    DefaultPattern(candidate));
                 if (asset is null)
                     continue;
-                return new(fullName, release.TagName, asset.Name, false, null);
+                int rank = baseScore + (exactRelease is not null ? 40 : 0);
+                if (best is null || rank > bestRank)
+                {
+                    best = new(fullName, release.TagName, asset.Name, false, null);
+                    bestRank = rank;
+                }
+                if (exactRelease is not null && rank >= 140)
+                    break;
             }
-            return new(null, "", "", false, null);
+            return best ?? new(null, "", "", false, null);
         }
         catch (GitHubApiException ex) when (ex.IsRateLimited)
         {
@@ -240,12 +267,7 @@ public static class GitHubAdoption
             string repositoryName = string.IsNullOrWhiteSpace(repo.Name)
                 ? GitHub.RepositoryNameFrom(fullName)
                 : repo.Name;
-            GitHubReleaseAsset? asset = GitHubAssetSelector.SelectAsset(
-                release,
-                repositoryName,
-                GitHub.Architecture,
-                pattern,
-                null);
+            GitHubReleaseAsset? asset = SelectAssetForAdoption(release, repositoryName, candidate, pattern);
             if (asset is null || string.IsNullOrWhiteSpace(asset.BrowserDownloadUrl))
                 return new(false, CoreTools.Translate(
                     "Release {0} of {1} has no matching Windows installer for {2}.",
@@ -301,6 +323,74 @@ public static class GitHubAdoption
 
     private static string DefaultPattern(GitHubAdoptionCandidate candidate) =>
         candidate.IsMsi ? "*.msi" : "*.exe";
+
+    private static GitHubReleaseAsset? SelectAssetForAdoption(
+        GitHubRelease release,
+        string repositoryName,
+        GitHubAdoptionCandidate candidate,
+        string pattern)
+    {
+        GitHubReleaseAsset? selected = GitHubAssetSelector.SelectAsset(
+            release,
+            repositoryName,
+            GitHub.Architecture,
+            pattern,
+            null);
+        if (selected is not null)
+            return selected;
+
+        // Several installers can tie (for example a current setup and a legacy win81 setup).
+        // Retry each matching asset with a unique pattern and prefer current setup installers.
+        var candidates = release.Assets
+            .Where(asset => !string.IsNullOrWhiteSpace(asset.Name)
+                && GitHubAssetSelector.IsSupportedInstallerName(asset.Name)
+                && GitHubAssetSelector.MatchesPattern(asset.Name, pattern))
+            .OrderBy(asset => LegacyRank(asset.Name))
+            .ThenBy(asset => asset.Name.Length)
+            .ThenBy(asset => asset.Name, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        foreach (GitHubReleaseAsset candidateAsset in candidates)
+        {
+            GitHubReleaseAsset? match = GitHubAssetSelector.SelectAsset(
+                release,
+                repositoryName,
+                GitHub.Architecture,
+                candidateAsset.Name,
+                null);
+            if (match is not null)
+                return match;
+        }
+        return null;
+    }
+
+    private static int LegacyRank(string name)
+    {
+        string lower = name.ToLowerInvariant();
+        bool legacy = lower.Contains("win81", StringComparison.Ordinal)
+            || lower.Contains("win8", StringComparison.Ordinal)
+            || lower.Contains("win7", StringComparison.Ordinal)
+            || lower.Contains("winxp", StringComparison.Ordinal)
+            || lower.Contains("vista", StringComparison.Ordinal)
+            || lower.Contains("legacy", StringComparison.Ordinal);
+        if (legacy)
+            return 2;
+        return lower.Contains("setup", StringComparison.Ordinal) || lower.Contains("installer", StringComparison.Ordinal)
+            ? 0
+            : 1;
+    }
+
+    private static int PreliminaryScore(GitHubAdoptionCandidate candidate, GitHubRepository repository)
+    {
+        int score = Score(candidate, repository);
+        if (score == 0)
+            return 0;
+        string description = (repository.Description ?? string.Empty).ToLowerInvariant();
+        if (description.Contains("windows", StringComparison.Ordinal)
+            || description.Contains("win32", StringComparison.Ordinal)
+            || description.Contains("desktop", StringComparison.Ordinal))
+            score += 10;
+        return score;
+    }
 
     internal static string SearchName(string displayName)
     {
