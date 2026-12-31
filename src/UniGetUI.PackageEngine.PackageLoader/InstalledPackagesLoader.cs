@@ -87,7 +87,7 @@ namespace UniGetUI.PackageEngine.PackageLoader
 
         private static bool IsWinGetVirtualArpPackage(IPackage package) =>
             string.Equals(package.Manager.Id, "winget", StringComparison.OrdinalIgnoreCase)
-            && package.Source.IsVirtualManager
+            && package.Source.IsLocalPcSource
             && package.InstalledEntry is ArpInstalledEntry;
 
         private static bool SameArpEntry(ArpInstalledEntry left, ArpInstalledEntry right) =>

@@ -1331,6 +1331,7 @@ namespace UniGetUI.PackageEngine.Managers.WingetManager
         }
 
         public readonly Type_t Type;
+        public override bool IsLocalPcSource => Type == Type_t.LocalPC;
         private readonly string name;
         private readonly IconType __icon_id;
         public override IconType IconId

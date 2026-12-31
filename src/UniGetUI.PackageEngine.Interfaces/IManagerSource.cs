@@ -6,6 +6,8 @@ namespace UniGetUI.PackageEngine.Interfaces
     {
         public IconType IconId { get; }
         public bool IsVirtualManager { get; }
+        /// <summary>True for WinGet's "Local PC" virtual source that lists raw Apps and Features entries.</summary>
+        public bool IsLocalPcSource => false;
         public IPackageManager Manager { get; }
         public string Name { get; }
         public Uri Url { get; protected set; }

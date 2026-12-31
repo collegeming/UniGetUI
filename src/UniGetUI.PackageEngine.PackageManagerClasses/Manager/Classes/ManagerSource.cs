@@ -19,6 +19,7 @@ namespace UniGetUI.PackageEngine.Classes.Manager
         public string AsString_DisplayName { get; protected set; }
 
         public bool IsVirtualManager { get; }
+        public virtual bool IsLocalPcSource => false;
 
         public ManagerSource(
             IPackageManager manager,

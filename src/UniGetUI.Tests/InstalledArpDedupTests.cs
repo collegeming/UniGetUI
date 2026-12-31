@@ -20,20 +20,15 @@ public sealed class InstalledArpDedupTests
         string name = "FluidCursor")
         => new(name, id, "2.7.0", source, manager) { InstalledEntry = entry };
 
-    private static (Package GitHubRow, Package LocalRow, ManagerSource LocalSource, WinGet WinGet) CreatePair(
+    private static (Package GitHubRow, Package LocalRow, IManagerSource LocalSource, WinGet WinGet) CreatePair(
         InstalledEntry? githubEntry = null,
         InstalledEntry? localEntry = null,
         string githubKey = Key,
-        string localKey = Key,
-        bool localVirtual = true)
+        string localKey = Key)
     {
         var github = new GitHub();
         var winget = new WinGet();
-        var localSource = new ManagerSource(
-            winget,
-            "Local PC",
-            new Uri("https://microsoft.com/local-pc-source"),
-            isVirtualManager: localVirtual);
+        IManagerSource localSource = winget.LocalPcSource;
         var githubRow = Make(
             github,
             github.DefaultSource,
@@ -98,11 +93,30 @@ public sealed class InstalledArpDedupTests
     }
 
     [Fact]
-    public void OnlyTheVirtualLocalPcSourceIsHidden()
+    public void AnotherWinGetVirtualSourceIsNotHidden()
     {
-        var (githubRow, localRow, _, _) = CreatePair(localVirtual: false);
+        var (githubRow, _, _, winget) = CreatePair();
+        var steamRow = Make(
+            winget,
+            winget.SteamSource,
+            @"ARP\Machine\X86\Steam App 12345",
+            Arp,
+            "Steam App 12345");
 
-        Assert.Empty(InstalledPackagesLoader.FindSupersededLocalArpPackages([githubRow, localRow]));
+        Assert.Empty(InstalledPackagesLoader.FindSupersededLocalArpPackages([githubRow, steamRow]));
+    }
+
+    [Fact]
+    public void NonLocalPcSourcesAreNotHidden()
+    {
+        var (githubRow, _, _, winget) = CreatePair();
+        var catalogRow = Make(
+            winget,
+            winget.DefaultSource,
+            @"ARP\Machine\X64\" + Key,
+            Arp);
+
+        Assert.Empty(InstalledPackagesLoader.FindSupersededLocalArpPackages([githubRow, catalogRow]));
     }
 
     [Fact]
