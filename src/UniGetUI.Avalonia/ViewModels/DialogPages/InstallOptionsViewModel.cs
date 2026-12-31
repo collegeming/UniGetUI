@@ -137,6 +137,8 @@ public partial class InstallOptionsViewModel : ObservableObject
     public bool CanUninstallBeforeUpdate { get; }
     public bool HasCustomScopes { get; }
     public bool HasCustomLocations { get; }
+    public bool HasGeneralOptions { get; }
+    public bool SupportsStandaloneCommand { get; }
 
     // ── Package icon ───────────────────────────────────────────────────────────
     [ObservableProperty] private Bitmap? _packageIcon;
@@ -335,6 +337,8 @@ public partial class InstallOptionsViewModel : ObservableObject
         HasCustomScopes = caps.SupportsCustomScopes;
         HasCustomLocations = caps.SupportsCustomLocations
             || (OperatingSystem.IsWindows() && InstallDirectoryPolicy.Supports(package.Manager.Id));
+        HasGeneralOptions = CanRunAsAdmin || CanRunInteractively || CanSkipHash || CanUninstallPrev || CanUninstallBeforeUpdate;
+        SupportsStandaloneCommand = StandaloneCommand.Supports(package, operation);
 
         // Security-gated sections (disabled by default; toggled in security settings)
         CliEnabled = SecureSettings.Get(SecureSettings.K.AllowCLIArguments);
@@ -752,7 +756,9 @@ public partial class InstallOptionsViewModel : ObservableObject
                 folder = await Task.Run(() => InstallDirectoryPolicy.Preview(_package, applied));
                 applied.CustomInstallLocation = folder;
             }
-            return (await Task.Run(() => StandaloneCommand.Build(_package, applied, op)), folder);
+            return SupportsStandaloneCommand
+                ? (await Task.Run(() => StandaloneCommand.Build(_package, applied, op)), folder)
+                : ("", folder);
         }
         catch (InvalidDataException ex)
         {

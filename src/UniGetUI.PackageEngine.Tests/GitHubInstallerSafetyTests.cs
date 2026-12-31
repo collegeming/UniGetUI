@@ -1,5 +1,6 @@
 #if WINDOWS
 using System.Security.Cryptography;
+using UniGetUI.Core.SettingsEngine;
 using UniGetUI.Core.Tools;
 using UniGetUI.PackageEngine.Enums;
 using UniGetUI.PackageEngine.Managers.GitHubManager;
@@ -24,6 +25,7 @@ public sealed class GitHubInstallerSafetyTests : IDisposable
     private readonly Func<string, SignatureCheck> _oldVerify = Authenticode.Verify;
     private readonly Func<HttpMessageHandler>? _oldApi = GitHubApiClient.TestHandlerFactory;
     private readonly Func<HttpMessageHandler>? _oldDownload = GitHubDownloader.TestHandlerFactory;
+    private readonly bool _oldAllowUnsigned;
     private readonly GitHubFakeHttpHandler _http = new();
     private readonly List<InstallerProcess> _started = [];
     private readonly List<string> _log = [];
@@ -32,6 +34,8 @@ public sealed class GitHubInstallerSafetyTests : IDisposable
     public GitHubInstallerSafetyTests()
     {
         GitHubReceipts.TestPathOverride = Path.Combine(_root, "receipts.json");
+        _oldAllowUnsigned = Settings.Get(Settings.K.GitHubAllowUnsigned);
+        Settings.Set(Settings.K.GitHubAllowUnsigned, false);
         GitHubApiClient.ClearCache();
         GitHubApiClient.TestHandlerFactory = GitHubDownloader.TestHandlerFactory = () => _http;
         ArpEntries.Source = () => [];
@@ -51,6 +55,7 @@ public sealed class GitHubInstallerSafetyTests : IDisposable
         GitHubDownloader.TestHandlerFactory = _oldDownload;
         GitHubApiClient.ClearCache();
         GitHubReceipts.TestPathOverride = _oldPath;
+        Settings.Set(Settings.K.GitHubAllowUnsigned, _oldAllowUnsigned);
         Directory.Delete(_root, recursive: true);
     }
 
@@ -226,6 +231,58 @@ public sealed class GitHubInstallerSafetyTests : IDisposable
         QueueInstaller("v2.0");
         Authenticode.Verify = _ => new SignatureCheck(unchecked((int)0x800B0100), null);
         await Assert.ThrowsAsync<InvalidDataException>(() => Perform(OperationType.Install, new InstallOptions { SkipHashCheck = true }));
+        Assert.Empty(_started);
+        Assert.Empty(GitHubReceipts.Load());
+    }
+
+    [Fact]
+    public async Task UnsignedInstallerIsBlockedByDefaultWithActionableMessage()
+    {
+        QueueInstaller("v2.0");
+        Authenticode.Verify = _ => new SignatureCheck(unchecked((int)0x800B0100), null);
+
+        InvalidDataException error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            Perform(OperationType.Install));
+
+        Assert.Contains("not signed", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(CoreTools.Translate(
+            "To install unsigned installers from GitHub Releases, turn on “Allow unsigned installers from GitHub Releases” in the GitHub Releases settings. Only do this for publishers you trust."),
+            error.Message);
+        Assert.Empty(_started);
+        Assert.Empty(GitHubReceipts.Load());
+    }
+
+    [Fact]
+    public async Task UnsignedInstallerIsAcceptedOnlyWhenTheSettingAllowsIt()
+    {
+        var (digest, _) = QueueInstaller("v2.0");
+        Authenticode.Verify = _ => new SignatureCheck(unchecked((int)0x800B0100), null);
+        Settings.Set(Settings.K.GitHubAllowUnsigned, true);
+
+        Assert.Equal(OperationVeredict.Success, await Perform(OperationType.Install));
+
+        Assert.Single(_started);
+        Assert.Contains(
+            CoreTools.Translate("The installer is not signed. It will be installed because unsigned installers are allowed in the GitHub Releases settings."),
+            _log);
+        var receipt = Assert.Single(GitHubReceipts.Load());
+        Assert.Equal(digest, receipt.Sha256);
+    }
+
+    [Theory]
+    [InlineData(unchecked((int)0x80096010))]
+    [InlineData(unchecked((int)0x800B0109))]
+    [InlineData(unchecked((int)0x800B010C))]
+    public async Task AllowingUnsignedInstallersNeverAllowsAnInvalidSignature(int status)
+    {
+        QueueInstaller("v2.0");
+        Authenticode.Verify = _ => new SignatureCheck(status, null);
+        Settings.Set(Settings.K.GitHubAllowUnsigned, true);
+
+        InvalidDataException error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            Perform(OperationType.Install));
+
+        Assert.Contains(CoreTools.Translate("Installers with an invalid or untrusted signature are always blocked."), error.Message);
         Assert.Empty(_started);
         Assert.Empty(GitHubReceipts.Load());
     }

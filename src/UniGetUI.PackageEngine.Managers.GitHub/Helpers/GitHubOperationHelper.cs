@@ -39,6 +39,8 @@ internal sealed class GitHubOperationHelper : BasePkgOperationHelper, IManagedPa
             )
             : _getOperationParameters(package, options, operation);
 
+    public override bool SupportsStandaloneCommand(OperationType operation) => false;
+
     protected override OperationVeredict _getOperationResult(
         IPackage package,
         OperationType operation,

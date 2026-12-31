@@ -280,7 +280,7 @@
                 <Border Background="{DynamicResource InstallOptionsTabBackground}" Padding="16">
                     <StackPanel Spacing="8">
 
-                        <WrapPanel Orientation="Horizontal">
+                        <WrapPanel Orientation="Horizontal" IsVisible="{Binding HasGeneralOptions}">
                             <CheckBox Content="{Binding AdminCheckBox_Content, FallbackValue='Run as admin'}"
                                       IsChecked="{Binding AdminChecked}"
                                       IsEnabled="{Binding CanRunAsAdmin}"
@@ -290,11 +290,13 @@
                             <CheckBox Content="{Binding InteractiveCheckBox_Content, FallbackValue='Interactive installation'}"
                                       IsChecked="{Binding InteractiveChecked}"
                                       IsEnabled="{Binding CanRunInteractively}"
+                                      IsVisible="{Binding CanRunInteractively}"
                                       automation:AutomationProperties.Name="{Binding InteractiveCheckBox_Content}"
                                       Margin="0,0,16,4"/>
                             <CheckBox Content="{Binding SkipHashCheckBox_Content, FallbackValue='Skip hash check'}"
                                       IsChecked="{Binding SkipHashChecked}"
                                       IsEnabled="{Binding SkipHashEnabled}"
+                                      IsVisible="{Binding CanSkipHash}"
                                       automation:AutomationProperties.Name="{Binding SkipHashCheckBox_Content}"
                                       Margin="0,0,16,4"/>
                             <CheckBox Content="{Binding UninstallPrevCheckBox_Content, FallbackValue='Uninstall previous versions when updated'}"
@@ -312,6 +314,7 @@
                         </WrapPanel>
 
                         <Border Height="1" Background="{DynamicResource AppBorderBrush}"
+                                IsVisible="{Binding HasGeneralOptions}"
                                 automation:AutomationProperties.AccessibilityView="Raw"/>
 
                         <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
@@ -805,7 +808,9 @@
         </Grid>
 
         <!-- ── Command-line preview ── -->
-        <Border Background="{DynamicResource InstallOptionsTabBackground}" CornerRadius="8" Padding="12">
+        <Border x:Name="CommandPreviewSection"
+                Background="{DynamicResource InstallOptionsTabBackground}" CornerRadius="8" Padding="12"
+                IsVisible="{Binding SupportsStandaloneCommand}">
             <StackPanel Spacing="6">
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                     <TextBlock Grid.Column="0" Text="{Binding CommandPreviewLabel}" Opacity="0.7"

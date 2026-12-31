@@ -9,6 +9,15 @@ namespace UniGetUI.PackageEngine.Managers.WinInstallerManager.Internal;
 
 internal sealed record InstallerProcess(string FileName, string Arguments, bool Elevated);
 
+internal enum InstallerSignaturePolicy
+{
+    RequireTrusted,
+    // Only accepts an installer that carries no signature. Invalid, tampered or revoked signatures stay blocked.
+    AllowUnsigned,
+    // Legacy behavior for installer-feed catalogs that opted into allowUnsignedPackages.
+    AllowAnyUntrusted,
+}
+
 internal static class WinInstallerRunner
 {
     private const int ErrorCancelled = 1223;
@@ -38,7 +47,10 @@ internal static class WinInstallerRunner
             using var held = new FileStream(staged, FileMode.Open, FileAccess.Read, FileShare.Read);
             FeedStaging.VerifyHash(item.Sha256, staged);
             VerifyIdentity(item, staged);
-            VerifySignature(staged, allowUnsigned, log);
+            VerifySignature(
+                staged,
+                allowUnsigned ? InstallerSignaturePolicy.AllowAnyUntrusted : InstallerSignaturePolicy.RequireTrusted,
+                log);
 
             cancellationToken.ThrowIfCancellationRequested();
             progress(OperationProgress.ForStage(OperationProgressStage.Installing));
@@ -61,10 +73,11 @@ internal static class WinInstallerRunner
     }
 
     public static async Task<OperationVeredict> InstallFileAsync(string staged, string name, InstallerDetails details,
-        bool allowUnsigned, Action<string> log, Action<OperationProgress> progress, CancellationToken cancellationToken)
+        InstallerSignaturePolicy signaturePolicy, Action<string> log, Action<OperationProgress> progress,
+        CancellationToken cancellationToken, string? unsignedHint = null, string? invalidHint = null)
     {
         using var held = new FileStream(staged, FileMode.Open, FileAccess.Read, FileShare.Read);
-        VerifySignature(staged, allowUnsigned, log);
+        VerifySignature(staged, signaturePolicy, log, unsignedHint, invalidHint);
         cancellationToken.ThrowIfCancellationRequested();
         progress(OperationProgress.ForStage(OperationProgressStage.Installing));
         string staging = Path.GetDirectoryName(staged) ?? Path.GetTempPath();
@@ -103,16 +116,45 @@ internal static class WinInstallerRunner
                 $"The installer is {metadata.Id} {metadata.Version}, but the feed announced {item.Id} {item.Version}. Reload the feed, then try again.");
     }
 
-    internal static void VerifySignature(string staged, bool allowUnsigned, Action<string> log)
+    internal static void VerifySignature(
+        string staged,
+        InstallerSignaturePolicy policy,
+        Action<string> log,
+        string? unsignedHint = null,
+        string? invalidHint = null)
     {
         var check = Authenticode.Verify(staged);
         if (check.IsValid)
+        {
             log($"The installer is {check.Describe()}.");
-        else if (allowUnsigned)
+            return;
+        }
+
+        if (policy == InstallerSignaturePolicy.AllowAnyUntrusted)
+        {
             log($"The installer is {check.Describe()}, but its catalog allows unsigned packages.");
-        else
-            throw new InvalidDataException($"Windows does not trust this installer: it is {check.Describe()}. "
-                + "Publish an installer with a valid Authenticode signature, or set allowUnsignedPackages on its catalog.");
+            return;
+        }
+
+        bool isUnsigned = check.Kind == SignatureKind.NotSigned;
+        if (policy == InstallerSignaturePolicy.AllowUnsigned && isUnsigned)
+        {
+            log(CoreTools.Translate(
+                "The installer is not signed. It will be installed because unsigned installers are allowed in the GitHub Releases settings."));
+            return;
+        }
+
+        string? hint = isUnsigned ? unsignedHint : invalidHint;
+        string message = isUnsigned
+            ? $"Windows does not trust this installer: it is {check.Describe()}."
+            : $"Windows does not trust this installer: {check.Describe()}.";
+        if (policy == InstallerSignaturePolicy.AllowUnsigned)
+        {
+            throw new InvalidDataException(message + " " + (hint ?? CoreTools.Translate(
+                "Allowing unsigned installers does not allow a damaged or untrusted signature.")));
+        }
+        throw new InvalidDataException(message + " " + (hint
+            ?? "Publish an installer with a valid Authenticode signature, or set allowUnsignedPackages on its catalog."));
     }
 
     internal static InstallerProcess InstallProcess(WinFeedItem item, string staged, string logFile) =>

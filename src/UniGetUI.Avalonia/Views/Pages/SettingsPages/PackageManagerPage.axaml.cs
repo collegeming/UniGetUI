@@ -615,6 +615,15 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
                 disableNotifsCard.CornerRadius = new CornerRadius(8, 8, 0, 0);
                 disableNotifsCard.BorderThickness = new Thickness(1, 1, 1, 0);
                 ExtraControls.Children.Add(disableNotifsCard);
+                ExtraControls.Children.Add(new CheckboxCard
+                {
+                    CornerRadius = new CornerRadius(0),
+                    BorderThickness = new Thickness(1, 0, 1, 0),
+                    SettingName = CoreSettings.K.GitHubAllowUnsigned,
+                    Text = CoreTools.Translate("Allow unsigned installers from GitHub Releases"),
+                    WarningText = CoreTools.Translate(
+                        "Off by default. Unsigned installers can be modified by anyone: turn this on only for publishers you trust. Installers whose signature is invalid, tampered or revoked stay blocked."),
+                });
                 ExtraControls.Children.Add(BuildGitHubAuthCard());
                 break;
 #endif

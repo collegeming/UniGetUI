@@ -102,8 +102,10 @@ public class InstalledPackagesPage : AbstractPackagesPage
         EnableWhen(ViewModel.AddToolbarButton("options", CoreTools.Translate("Uninstall options"),
             () => _ = ShowInstallationOptionsForPackage(SelectedItem), showLabel: false), () => HasSelectedItem);
         ViewModel.AddToolbarSeparator(subgroup: true);
-        EnableWhen(ViewModel.AddToolbarButton("console", CoreTools.Translate("Manual uninstall"),
-            () => _ = ManualInstallHelper.LaunchManualAsync(SelectedItem, OperationType.Uninstall)), () => HasSelectedItem);
+        var manualButton = ViewModel.AddToolbarButton("console", CoreTools.Translate("Manual uninstall"),
+            () => _ = ManualInstallHelper.LaunchManualAsync(SelectedItem, OperationType.Uninstall));
+        ToolTip.SetTip(manualButton, ManualInstallHelper.UnavailableExplanation);
+        EnableWhen(manualButton, () => ManualInstallHelper.IsAvailable(SelectedItem, OperationType.Uninstall));
         ViewModel.AddToolbarSeparator(subgroup: true);
         EnableWhen(ViewModel.AddToolbarButton("info_round", CoreTools.Translate("Package details"),
             () => _ = ShowDetailsForPackage(SelectedItem), showLabel: false), () => HasSelectedItem);
@@ -278,10 +280,12 @@ public class InstalledPackagesPage : AbstractPackagesPage
         bool isLocal = package.Source.IsVirtualManager;
         var caps = package.Manager.Capabilities;
 
-        _menuManual.IsEnabled = !isLocal;
-        _menuAsAdmin.IsEnabled = caps.CanRunAsAdmin;
-        _menuInteractive.IsEnabled = caps.CanRunInteractively;
-        _menuRemoveData.IsEnabled = caps.CanRemoveDataOnUninstall;
+        _menuManual.IsEnabled = ManualInstallHelper.IsAvailable(package, OperationType.Uninstall);
+        ToolTip.SetTip(_menuManual, _menuManual.IsEnabled ? null : ManualInstallHelper.UnavailableExplanation);
+        // Options the manager cannot honor are hidden rather than left greyed out.
+        _menuAsAdmin.IsVisible = _menuAsAdmin.IsEnabled = caps.CanRunAsAdmin;
+        _menuInteractive.IsVisible = _menuInteractive.IsEnabled = caps.CanRunInteractively;
+        _menuRemoveData.IsVisible = _menuRemoveData.IsEnabled = caps.CanRemoveDataOnUninstall;
 
         // The installed entry knows no target version; its upgradable counterpart does,
         // and is null whenever no update is pending for the package.

@@ -6,6 +6,7 @@ using Avalonia.Input.Platform;
 using UniGetUI.Avalonia.Views;
 using UniGetUI.Core.Data;
 using UniGetUI.Core.Logging;
+using UniGetUI.Core.Tools;
 using UniGetUI.PackageEngine.Enums;
 using UniGetUI.PackageEngine.Interfaces;
 using UniGetUI.PackageEngine.PackageClasses;
@@ -20,11 +21,18 @@ namespace UniGetUI.Avalonia.Infrastructure;
 /// </summary>
 internal static class ManualInstallHelper
 {
+    public static string UnavailableExplanation => CoreTools.Translate(
+        "Only package managers with their own command-line tool can be run manually. GitHub Releases and installer-feed packages are handled directly by UniGetUI.");
+
+    /// <summary>Whether the manual install/update/uninstall action applies to this package.</summary>
+    public static bool IsAvailable(IPackage? package, OperationType operation) =>
+        package is not null && StandaloneCommand.Supports(package, operation);
+
     /// <summary>Builds the CLI command for a package (identical to the install-options preview),
     /// using its currently applicable options; null for virtual/local packages.</summary>
     private static async Task<string?> BuildCommandForPackageAsync(IPackage? package, OperationType operation)
     {
-        if (package is null || package.Source.IsVirtualManager) return null;
+        if (package is null || !StandaloneCommand.Supports(package, operation)) return null;
         var options = await InstallOptionsFactory.LoadApplicableAsync(package);
         try
         {

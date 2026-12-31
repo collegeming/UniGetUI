@@ -175,7 +175,9 @@ public class LinkTextBlock : SelectableTextBlock
         IBrush foreground,
         FontWeight? fontWeight = null,
         double? fontSize = null,
-        string? plainText = null
+        string? plainText = null,
+        FontStyle? fontStyle = null,
+        FontFamily? fontFamily = null
     )
     {
         var run = new Run(text)
@@ -187,6 +189,10 @@ public class LinkTextBlock : SelectableTextBlock
             run.FontWeight = weight;
         if (fontSize is { } size)
             run.FontSize = size;
+        if (fontStyle is { } style)
+            run.FontStyle = style;
+        if (fontFamily is { } family)
+            run.FontFamily = family;
 
         int start = _length;
         AddRun(run);

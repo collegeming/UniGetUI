@@ -49,6 +49,8 @@ public abstract class BasePkgOperationHelper : IPackageOperationHelper
         OperationType operation
     ) => BuildParameters(package, options, operation, standalone: true);
 
+    public virtual bool SupportsStandaloneCommand(OperationType operation) => true;
+
     private IReadOnlyList<string> BuildParameters(
         IPackage package,
         InstallOptions options,

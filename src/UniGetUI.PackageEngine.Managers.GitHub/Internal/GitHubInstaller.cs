@@ -122,7 +122,17 @@ internal static class GitHubInstaller
         }
 
         var verdict = await WinInstallerRunner.InstallFileAsync(
-            staged, metadata.Name, details, false, log, progress, cancellationToken).ConfigureAwait(false);
+            staged,
+            metadata.Name,
+            details,
+            GitHub.AllowUnsigned ? InstallerSignaturePolicy.AllowUnsigned : InstallerSignaturePolicy.RequireTrusted,
+            log,
+            progress,
+            cancellationToken,
+            unsignedHint: CoreTools.Translate(
+                "To install unsigned installers from GitHub Releases, turn on “Allow unsigned installers from GitHub Releases” in the GitHub Releases settings. Only do this for publishers you trust."),
+            invalidHint: CoreTools.Translate(
+                "Installers with an invalid or untrusted signature are always blocked.")).ConfigureAwait(false);
         if (verdict != OperationVeredict.Success)
             return new(verdict, metadata, null);
 

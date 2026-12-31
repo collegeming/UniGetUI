@@ -202,9 +202,10 @@ public class PackageBundlesPage : AbstractPackagesPage
 
         _menuInstall.IsEnabled = isValid;
         _menuInstallOptions.IsEnabled = isValid;
-        _menuAsAdmin.IsEnabled = isValid && caps.CanRunAsAdmin;
-        _menuInteractive.IsEnabled = isValid && caps.CanRunInteractively;
-        _menuSkipHash.IsEnabled = isValid && caps.CanSkipIntegrityChecks;
+        // Options the manager cannot honor are hidden rather than left greyed out.
+        _menuAsAdmin.IsVisible = _menuAsAdmin.IsEnabled = isValid && caps.CanRunAsAdmin;
+        _menuInteractive.IsVisible = _menuInteractive.IsEnabled = isValid && caps.CanRunInteractively;
+        _menuSkipHash.IsVisible = _menuSkipHash.IsEnabled = isValid && caps.CanSkipIntegrityChecks;
         _menuDownloadInstaller.IsEnabled = isValid && caps.CanDownloadInstaller;
         _menuDetails.IsEnabled = isValid;
     }

@@ -9,6 +9,11 @@ namespace UniGetUI.PackageEngine.PackageClasses
     /// <summary>The command a user can type in a terminal to run a package operation by hand.</summary>
     public static class StandaloneCommand
     {
+        /// <summary>Whether this package can be represented by a self-contained command line at all.</summary>
+        public static bool Supports(IPackage package, OperationType operation) =>
+            !package.Source.IsVirtualManager
+            && package.Manager.OperationHelper.SupportsStandaloneCommand(operation);
+
         public static string Build(IPackage package, InstallOptions options, OperationType operation) =>
             Build(package, options, operation, CoreData.ElevatorPath);
 

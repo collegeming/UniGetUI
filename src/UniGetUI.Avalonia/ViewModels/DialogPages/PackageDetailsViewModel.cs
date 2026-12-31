@@ -131,6 +131,8 @@ public partial class PackageDetailsViewModel : ObservableObject
     private int _selectedScreenshotIndex;
 
     // ── Release notes ──────────────────────────────────────────────────────────
+    /// <summary>GitHub Releases store their notes as Markdown; other managers keep plain text.</summary>
+    public bool ReleaseNotesUseMarkdown { get; }
     [ObservableProperty]
     private string _releaseNotes = CoreTools.Translate("Loading...");
     [ObservableProperty]
@@ -171,6 +173,7 @@ public partial class PackageDetailsViewModel : ObservableObject
         PackageName = package.Name;
         PackageId = package.Id;
         SourceDisplay = package.Source.AsString_DisplayName;
+        ReleaseNotesUseMarkdown = string.Equals(package.Manager.Id, "github", StringComparison.OrdinalIgnoreCase);
 
         CanDownloadInstaller = package.Manager.Capabilities.CanDownloadInstaller;
         CanListDependencies = package.Manager.Capabilities.CanListDependencies;
@@ -280,7 +283,11 @@ public partial class PackageDetailsViewModel : ObservableObject
             : CoreTools.Translate("Unknown size");
         UpdateDate = details.UpdateDate ?? CoreTools.Translate("Not available");
 
-        ReleaseNotes = HardWrapUnwrapper.Unwrap(details.ReleaseNotes) ?? CoreTools.Translate("Not available");
+        // GitHub release notes are Markdown and are rendered block by block by the details view;
+        // unwrapping them first would destroy headings, lists and code structure.
+        ReleaseNotes = ReleaseNotesUseMarkdown
+            ? (string.IsNullOrWhiteSpace(details.ReleaseNotes) ? CoreTools.Translate("Not available") : details.ReleaseNotes!)
+            : HardWrapUnwrapper.Unwrap(details.ReleaseNotes) ?? CoreTools.Translate("Not available");
         ReleaseNotesUrl = details.ReleaseNotesUrl;
 
         if (!CanListDependencies)

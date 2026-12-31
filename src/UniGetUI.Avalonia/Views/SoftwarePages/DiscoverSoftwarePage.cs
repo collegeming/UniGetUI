@@ -223,8 +223,10 @@ public class DiscoverSoftwarePage : AbstractPackagesPage
         EnableWhen(ViewModel.AddToolbarButton("options", CoreTools.Translate("Install options"),
             () => _ = ShowInstallationOptionsForPackage(SelectedItem)), () => HasSelectedItem);
         ViewModel.AddToolbarSeparator(subgroup: true);
-        EnableWhen(ViewModel.AddToolbarButton("console", CoreTools.Translate("Manual install"),
-            () => _ = ManualInstallHelper.LaunchManualAsync(SelectedItem, OperationType.Install)), () => HasSelectedItem);
+        var manualButton = ViewModel.AddToolbarButton("console", CoreTools.Translate("Manual install"),
+            () => _ = ManualInstallHelper.LaunchManualAsync(SelectedItem, OperationType.Install));
+        ToolTip.SetTip(manualButton, ManualInstallHelper.UnavailableExplanation);
+        EnableWhen(manualButton, () => ManualInstallHelper.IsAvailable(SelectedItem, OperationType.Install));
         ViewModel.AddToolbarSeparator(subgroup: true);
         EnableWhen(ViewModel.AddToolbarButton("info_round", CoreTools.Translate("Package details"),
             () => _ = ShowDetailsForPackage(SelectedItem), showLabel: false), () => HasSelectedItem);
@@ -306,11 +308,15 @@ public class DiscoverSoftwarePage : AbstractPackagesPage
             return;
         }
 
-        _menuAsAdmin.IsEnabled = package.Manager.Capabilities.CanRunAsAdmin;
-        _menuInteractive.IsEnabled = package.Manager.Capabilities.CanRunInteractively;
-        _menuSkipHash.IsEnabled = package.Manager.Capabilities.CanSkipIntegrityChecks;
-        _menuDownloadInstaller.IsEnabled = package.Manager.Capabilities.CanDownloadInstaller;
+        var caps = package.Manager.Capabilities;
+        // Options the manager cannot honor are hidden rather than left greyed out.
+        _menuAsAdmin.IsVisible = _menuAsAdmin.IsEnabled = OperatingSystem.IsWindows() && caps.CanRunAsAdmin;
+        _menuInteractive.IsVisible = _menuInteractive.IsEnabled = caps.CanRunInteractively;
+        _menuSkipHash.IsVisible = _menuSkipHash.IsEnabled = caps.CanSkipIntegrityChecks;
+        _menuDownloadInstaller.IsVisible = _menuDownloadInstaller.IsEnabled = caps.CanDownloadInstaller;
         _menuCopyLink.IsEnabled = PackageLink.CanLinkTo(package);
+        _menuManual.IsEnabled = ManualInstallHelper.IsAvailable(package, OperationType.Install);
+        ToolTip.SetTip(_menuManual, _menuManual.IsEnabled ? null : ManualInstallHelper.UnavailableExplanation);
     }
 
     // ─── Abstract action overrides ────────────────────────────────────────────

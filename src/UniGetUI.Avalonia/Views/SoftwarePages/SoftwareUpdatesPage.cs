@@ -108,8 +108,10 @@ public class SoftwareUpdatesPage : AbstractPackagesPage
         EnableWhen(ViewModel.AddToolbarButton("options", CoreTools.Translate("Update options"),
             () => _ = ShowInstallationOptionsForPackage(SelectedItem), showLabel: false), () => HasSelectedItem);
         ViewModel.AddToolbarSeparator(subgroup: true);
-        EnableWhen(ViewModel.AddToolbarButton("console", CoreTools.Translate("Manual update"),
-            () => _ = ManualInstallHelper.LaunchManualAsync(SelectedItem, OperationType.Update)), () => HasSelectedItem);
+        var manualButton = ViewModel.AddToolbarButton("console", CoreTools.Translate("Manual update"),
+            () => _ = ManualInstallHelper.LaunchManualAsync(SelectedItem, OperationType.Update));
+        ToolTip.SetTip(manualButton, ManualInstallHelper.UnavailableExplanation);
+        EnableWhen(manualButton, () => ManualInstallHelper.IsAvailable(SelectedItem, OperationType.Update));
         ViewModel.AddToolbarSeparator(subgroup: true);
         EnableWhen(ViewModel.AddToolbarButton("info_round", CoreTools.Translate("Package details"),
             () => _ = ShowDetailsForPackage(SelectedItem), showLabel: false), () => HasSelectedItem);
@@ -304,10 +306,13 @@ public class SoftwareUpdatesPage : AbstractPackagesPage
         }
 
         var caps = package.Manager.Capabilities;
-        _menuAsAdmin.IsEnabled = caps.CanRunAsAdmin;
-        _menuInteractive.IsEnabled = caps.CanRunInteractively;
-        _menuSkipHash.IsEnabled = caps.CanSkipIntegrityChecks;
-        _menuDownloadInstaller.IsEnabled = caps.CanDownloadInstaller;
+        // Options the manager cannot honor are hidden rather than left greyed out.
+        _menuAsAdmin.IsVisible = _menuAsAdmin.IsEnabled = caps.CanRunAsAdmin;
+        _menuInteractive.IsVisible = _menuInteractive.IsEnabled = caps.CanRunInteractively;
+        _menuSkipHash.IsVisible = _menuSkipHash.IsEnabled = caps.CanSkipIntegrityChecks;
+        _menuDownloadInstaller.IsVisible = _menuDownloadInstaller.IsEnabled = caps.CanDownloadInstaller;
+        _menuManual.IsEnabled = ManualInstallHelper.IsAvailable(package, OperationType.Update);
+        ToolTip.SetTip(_menuManual, _menuManual.IsEnabled ? null : ManualInstallHelper.UnavailableExplanation);
         _menuOpenInstallLocation.IsEnabled =
             package.Manager.DetailsHelper.GetInstallLocation(package) is not null;
 

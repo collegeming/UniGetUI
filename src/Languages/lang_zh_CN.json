@@ -3332,5 +3332,12 @@
   "When a custom folder is not supported": "不支持自定义安装目录时",
   "{0} Installation stopped because using the default folder was not allowed.": "{0}由于不允许使用默认目录，安装已停止。",
   "{0} The installer will choose the installation folder.": "{0}安装目录将由安装程序决定。",
-  "{0} cannot use the requested installation folder ({1}). {2} Continue with the default location?": "{0} 无法使用指定的安装目录（{1}）。{2}是否改用默认位置继续安装？"
+  "{0} cannot use the requested installation folder ({1}). {2} Continue with the default location?": "{0} 无法使用指定的安装目录（{1}）。{2}是否改用默认位置继续安装？",
+  "Allow unsigned installers from GitHub Releases": "允许安装 GitHub Releases 中未签名的安装程序",
+  "Off by default. Unsigned installers can be modified by anyone: turn this on only for publishers you trust. Installers whose signature is invalid, tampered or revoked stay blocked.": "默认关闭。未签名的安装程序可能被任何人篡改：仅在信任发布者时开启。签名无效、被篡改或已吊销的安装程序仍会被阻止。",
+  "The installer is not signed. It will be installed because unsigned installers are allowed in the GitHub Releases settings.": "安装程序未签名。由于 GitHub Releases 设置中允许未签名的安装程序，将继续安装。",
+  "To install unsigned installers from GitHub Releases, turn on “Allow unsigned installers from GitHub Releases” in the GitHub Releases settings. Only do this for publishers you trust.": "要安装 GitHub Releases 中未签名的安装程序，请在 GitHub Releases 设置中开启“允许安装 GitHub Releases 中未签名的安装程序”。请仅对信任的发布者这样做。",
+  "Installers with an invalid or untrusted signature are always blocked.": "签名无效或不受信任的安装程序始终会被阻止。",
+  "Allowing unsigned installers does not allow a damaged or untrusted signature.": "允许未签名的安装程序并不会放行已损坏或不受信任的签名。",
+  "Only package managers with their own command-line tool can be run manually. GitHub Releases and installer-feed packages are handled directly by UniGetUI.": "只有自带命令行工具的包管理器才能手动运行。GitHub Releases 与安装器源的软件包由 UniGetUI 直接处理。"
 }

@@ -131,6 +131,14 @@ public partial class PackageDetailsWindow : UniGetUI.Avalonia.Views.DialogPages.
 
         MainActionButton.Click += (_, _) => _ = OnMainActionAsync();
         ActionVariantsButton.Flyout = BuildActionFlyout();
+        // A manager that supports none of the action variants (for example GitHub Releases, which
+        // always installs silently with its own elevation and integrity checks) gets a plain button
+        // instead of a split button whose menu contains only greyed-out entries.
+        bool hasActionVariants = _vm.CanRunAsAdmin || _vm.CanRunInteractively || _vm.CanSkipHashOrRemoveData;
+        ActionVariantsButton.IsVisible = hasActionVariants;
+        ActionVariantsSeparator.IsVisible = hasActionVariants;
+        if (!hasActionVariants)
+            MainActionButton.CornerRadius = new CornerRadius(8);
         InstallOptionsSaveButton.Click += (_, _) => _ = SaveInstallOptionsAndRefreshAsync();
         ContributeButton.Click += (_, _) => OpenUrl(ContributeUrl);
         PrevScreenshotButton.Click += (_, _) => NavigateScreenshot(-1);
@@ -932,7 +940,10 @@ public partial class PackageDetailsWindow : UniGetUI.Avalonia.Views.DialogPages.
         text.StartLine();
         text.AddRun(new Run(_vm.LabelReleaseNotes + ":") { FontWeight = FontWeight.Bold });
         text.StartLine();
-        text.AddRun(new Run(_vm.ReleaseNotes));
+        if (_vm.ReleaseNotesUseMarkdown)
+            MarkdownTextRenderer.Append(text, _vm.ReleaseNotes, LinkBrush, OpenUrl, NotAvailableBrush);
+        else
+            text.AddRun(new Run(_vm.ReleaseNotes));
         AddSpacer(text);
         AddRow(text, _vm.LabelReleaseNotesUrl, _vm.ReleaseNotesUrl);
     }
@@ -1059,9 +1070,9 @@ public partial class PackageDetailsWindow : UniGetUI.Avalonia.Views.DialogPages.
     private MenuFlyout BuildActionFlyout()
     {
         var flyout = new MenuFlyout();
-        var asAdmin = new MenuItem { Header = _vm.AsAdminLabel, IsEnabled = _vm.CanRunAsAdmin };
-        var interactive = new MenuItem { Header = _vm.InteractiveLabel, IsEnabled = _vm.CanRunInteractively };
-        var skipOrRemove = new MenuItem { Header = _vm.SkipHashOrRemoveDataLabel, IsEnabled = _vm.CanSkipHashOrRemoveData };
+        var asAdmin = new MenuItem { Header = _vm.AsAdminLabel, IsEnabled = _vm.CanRunAsAdmin, IsVisible = _vm.CanRunAsAdmin };
+        var interactive = new MenuItem { Header = _vm.InteractiveLabel, IsEnabled = _vm.CanRunInteractively, IsVisible = _vm.CanRunInteractively };
+        var skipOrRemove = new MenuItem { Header = _vm.SkipHashOrRemoveDataLabel, IsEnabled = _vm.CanSkipHashOrRemoveData, IsVisible = _vm.CanSkipHashOrRemoveData };
 
         var role = _vm.OperationRole;
         if (role is OperationType.Uninstall)

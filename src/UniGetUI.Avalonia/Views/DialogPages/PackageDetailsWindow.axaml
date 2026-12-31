@@ -253,6 +253,7 @@
                                            TextTrimming="CharacterEllipsis"/>
                             </Button>
                             <Border Grid.Column="1"
+                                    x:Name="ActionVariantsSeparator"
                                     Background="{DynamicResource TextOnAccentFillColorPrimaryBrush}"
                                     IsHitTestVisible="False"/>
                             <Button x:Name="ActionVariantsButton"

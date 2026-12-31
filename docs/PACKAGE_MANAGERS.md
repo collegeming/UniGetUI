@@ -583,6 +583,14 @@ Authenticode signature. UniGetUI verifies the SHA-256 digest from GitHub or a ch
 same release. Installation stops if verification fails or the [installer engine](WINDOWS_INSTALLER_FEEDS.md)
 cannot determine silent install arguments. ZIP archives are not supported.
 
+Unsigned installers are blocked by default. To install releases from a publisher who does not sign
+their installer, turn on **Allow unsigned installers from GitHub Releases** in the GitHub Releases
+settings first. This is a per-device setting and is never carried over by settings import. Only a
+missing signature is accepted with this option: an invalid, tampered or revoked signature is always
+blocked. Silent installation is performed by UniGetUI itself, so GitHub packages have no standalone
+command line; the manual-install action is therefore unavailable for them, and **Download installer**
+can be used instead.
+
 **Updates and removal.** UniGetUI records the selected installer and the Windows uninstall entry.
 Updates must match the installed variant and do not uninstall the current version first. If a
 release includes several products, `GitHubAssetOverrides` accepts one `owner/repo=pattern` per line

@@ -24,6 +24,8 @@ internal sealed class WinInstallerOperationHelper : BasePkgOperationHelper, IMan
             ? throw new InvalidOperationException("Installer packages are installed by UniGetUI itself and have no command line of their own.")
             : _getOperationParameters(package, options, operation);
 
+    public override bool SupportsStandaloneCommand(OperationType operation) => false;
+
     protected override OperationVeredict _getOperationResult(
         IPackage package, OperationType operation, IReadOnlyList<string> processOutput, int returnCode) =>
         returnCode == 0 ? OperationVeredict.Success : OperationVeredict.Failure;

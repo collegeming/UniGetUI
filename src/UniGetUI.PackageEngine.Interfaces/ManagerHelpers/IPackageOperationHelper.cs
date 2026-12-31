@@ -32,6 +32,12 @@ namespace UniGetUI.PackageEngine.Interfaces.ManagerProviders
         );
 
         /// <summary>
+        /// False for managers that run the operation inside UniGetUI and therefore have no
+        /// self-contained command line to preview, export or hand to a terminal.
+        /// </summary>
+        public bool SupportsStandaloneCommand(OperationType operation) => true;
+
+        /// <summary>
         /// Returns the veredict of the given package operation, given the package, the operation type,
         /// the corresponding output and the return code.
         /// </summary>

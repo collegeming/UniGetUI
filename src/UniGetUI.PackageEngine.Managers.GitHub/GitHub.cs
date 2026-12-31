@@ -110,6 +110,10 @@ public sealed class GitHub : PackageManager
 
     internal static bool IncludePreReleases => Settings.Get(Settings.K.GitHubIncludePreReleases);
 
+    // Off by default. Only an installer that carries no signature at all is covered by this opt-in;
+    // an invalid, tampered or revoked signature is always rejected.
+    internal static bool AllowUnsigned => Settings.Get(Settings.K.GitHubAllowUnsigned);
+
     internal static string Architecture =>
         RuntimeInformation.OSArchitecture switch
         {

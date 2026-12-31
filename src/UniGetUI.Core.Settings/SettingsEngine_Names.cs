@@ -197,6 +197,7 @@ public static partial class Settings
         GitHubWatchedRepositories,
         GitHubAssetOverrides,
         GitHubUpdateCacheMinutes,
+        GitHubAllowUnsigned,
 
         Test1,
         Test2,
@@ -403,6 +404,7 @@ public static partial class Settings
             K.GitHubWatchedRepositories => "GitHubWatchedRepositories",
             K.GitHubAssetOverrides => "GitHubAssetOverrides",
             K.GitHubUpdateCacheMinutes => "GitHubUpdateCacheMinutes",
+            K.GitHubAllowUnsigned => "GitHubAllowUnsigned",
 
             K.Test1 => "TestSetting1",
             K.Test2 => "TestSetting2",

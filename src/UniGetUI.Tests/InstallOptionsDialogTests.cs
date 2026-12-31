@@ -85,6 +85,49 @@ public sealed class InstallOptionsDialogTests : IDisposable
         }, CancellationToken.None);
 
 #if WINDOWS
+    [Fact]
+    public Task GitHubPackagesHideUnavailableOptionsAndCommandPreview() => _session.Dispatch(() =>
+    {
+        var manager = new UniGetUI.PackageEngine.Managers.GitHubManager.GitHub();
+        var package = new Package("FluidCursor", "lyfiiu/FluidCursor", "2.7.0", manager.DefaultSource, manager);
+
+        var (vm, control, window) = ShowDialog(package, new InstallOptions());
+
+        Assert.False(vm.CanRunAsAdmin);
+        Assert.False(vm.CanRunInteractively);
+        Assert.False(vm.CanSkipHash);
+        Assert.False(vm.HasGeneralOptions);
+        Assert.False(vm.SupportsStandaloneCommand);
+
+        // GitHub packages are installed in-process, so the command preview and manual action are
+        // hidden instead of leaving a button that silently does nothing when clicked.
+        Border? preview = control.FindControl<Border>("CommandPreviewSection");
+        Assert.NotNull(preview);
+        Assert.False(preview!.IsVisible);
+        Button? manual = control.FindControl<Button>("ManualButton");
+        Assert.NotNull(manual);
+        Assert.False(manual!.IsEffectivelyVisible);
+
+        // Options the manager does not support are hidden rather than shown greyed out.
+        var checkBoxes = control.GetVisualDescendants().OfType<CheckBox>().ToArray();
+        foreach (string label in new[]
+                 {
+                     vm.AdminCheckBox_Content,
+                     vm.InteractiveCheckBox_Content,
+                     vm.SkipHashCheckBox_Content,
+                     vm.UninstallPrevCheckBox_Content,
+                     vm.UninstallBeforeUpdateCheckBox_Content,
+                 })
+        {
+            Assert.DoesNotContain(
+                checkBoxes,
+                box => box.Content?.ToString() == label && box.IsEffectivelyVisible);
+        }
+
+        window.Close();
+        return Task.FromResult(true);
+    }, CancellationToken.None);
+
     [Theory]
     [InlineData("Compatible", true)]
     [InlineData("Ask", false)]

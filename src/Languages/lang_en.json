@@ -3294,5 +3294,12 @@
   "When a custom folder is not supported": "When a custom folder is not supported",
   "{0} Installation stopped because using the default folder was not allowed.": "{0} Installation stopped because using the default folder was not allowed.",
   "{0} The installer will choose the installation folder.": "{0} The installer will choose the installation folder.",
-  "{0} cannot use the requested installation folder ({1}). {2} Continue with the default location?": "{0} cannot use the requested installation folder ({1}). {2} Continue with the default location?"
+  "{0} cannot use the requested installation folder ({1}). {2} Continue with the default location?": "{0} cannot use the requested installation folder ({1}). {2} Continue with the default location?",
+  "Allow unsigned installers from GitHub Releases": "Allow unsigned installers from GitHub Releases",
+  "Off by default. Unsigned installers can be modified by anyone: turn this on only for publishers you trust. Installers whose signature is invalid, tampered or revoked stay blocked.": "Off by default. Unsigned installers can be modified by anyone: turn this on only for publishers you trust. Installers whose signature is invalid, tampered or revoked stay blocked.",
+  "The installer is not signed. It will be installed because unsigned installers are allowed in the GitHub Releases settings.": "The installer is not signed. It will be installed because unsigned installers are allowed in the GitHub Releases settings.",
+  "To install unsigned installers from GitHub Releases, turn on “Allow unsigned installers from GitHub Releases” in the GitHub Releases settings. Only do this for publishers you trust.": "To install unsigned installers from GitHub Releases, turn on “Allow unsigned installers from GitHub Releases” in the GitHub Releases settings. Only do this for publishers you trust.",
+  "Installers with an invalid or untrusted signature are always blocked.": "Installers with an invalid or untrusted signature are always blocked.",
+  "Allowing unsigned installers does not allow a damaged or untrusted signature.": "Allowing unsigned installers does not allow a damaged or untrusted signature.",
+  "Only package managers with their own command-line tool can be run manually. GitHub Releases and installer-feed packages are handled directly by UniGetUI.": "Only package managers with their own command-line tool can be run manually. GitHub Releases and installer-feed packages are handled directly by UniGetUI."
 }
