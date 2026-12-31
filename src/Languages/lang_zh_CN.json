@@ -3377,5 +3377,10 @@
   "Took over {0} program(s); {1} failed. See the messages in each row.": "已接管 {0} 个程序，{1} 个失败。请查看各行消息。",
   "Took over {0} program(s), but reloading installed packages failed: {1}": "已接管 {0} 个程序，但重新加载已安装列表失败：{1}",
   "No program was taken over. Check the messages in each row.": "未接管任何程序，请查看各行消息。",
-  "Take over installed programs for GitHub Releases updates": "接管本机已安装程序以使用 GitHub Releases 更新"
+  "Take over installed programs for GitHub Releases updates": "接管本机已安装程序以使用 GitHub Releases 更新",
+  "This program has no installed version in Apps and Features, so updates cannot be compared. Reinstall it with a version recorded there, or update it manually.": "此程序在“应用和功能”中没有已安装版本，无法比较更新。请重新安装一个会记录版本的安装包，或手动更新。",
+  "No Local PC programs were found, but some package manager listings failed, so the result may be incomplete.": "未找到来源为“本地电脑”的程序，但部分包管理器列表获取失败，结果可能不完整。",
+  "Some package manager listings failed; a program managed by another source may still appear here. Review the candidates carefully.": "部分包管理器列表获取失败，由其他来源管理的程序也可能出现在这里。请仔细核对候选项。",
+  "Search local programs by name, publisher or version...": "按名称、发布者或版本搜索本机程序...",
+  "Showing {0} of {1} program(s).": "显示 {0} / {1} 个程序。"
 }

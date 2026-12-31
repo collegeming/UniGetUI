@@ -1,5 +1,7 @@
+using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input.Platform;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -666,22 +668,18 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
         public required TextBox Repository { get; init; }
         public required TextBox AssetPattern { get; init; }
         public required TextBlock Status { get; init; }
+        public required Control View { get; init; }
     }
 
-    private static async Task<IReadOnlyList<IPackage>> WaitForInstalledPackagesAsync(InstalledPackagesLoader loader)
+    private static async Task<(IReadOnlyList<IPackage> Packages, bool Incomplete)> ReloadInstalledPackagesAsync(
+        InstalledPackagesLoader loader)
     {
-        for (int attempt = 0; attempt < 3; attempt++)
-        {
-            if (loader.IsLoading)
-            {
-                await loader.WaitForCurrentLoadAsync();
-                continue;
-            }
-            if (loader.IsLoaded)
-                return loader.Packages;
-            await loader.ReloadPackages();
-        }
-        return loader.Packages;
+        if (loader.IsLoading)
+            await loader.WaitForCurrentLoadAsync();
+        await loader.ReloadPackages();
+        while (loader.IsLoading)
+            await loader.WaitForCurrentLoadAsync();
+        return (loader.Packages, loader.LastLoadReportedFailures);
     }
 
     private SettingsCard BuildGitHubAdoptionCard()
@@ -695,6 +693,39 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
         var rowsPanel = new StackPanel { Name = "GitHubAdoptRows", Spacing = 8 };
         var rows = new List<GitHubAdoptionRow>();
         bool busy = false;
+        var searchBox = new TextBox
+        {
+            Name = "GitHubAdoptSearch",
+            PlaceholderText = CoreTools.Translate("Search local programs by name, publisher or version..."),
+            IsVisible = false,
+        };
+        AutomationProperties.SetName(searchBox, searchBox.PlaceholderText);
+        var searchInfo = new TextBlock
+        {
+            Name = "GitHubAdoptSearchInfo",
+            FontSize = 12,
+            Opacity = 0.75,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsVisible = false,
+        };
+        var searchRow = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            ColumnSpacing = 8,
+            Children = { searchBox },
+        };
+        Grid.SetColumn(searchInfo, 1);
+        searchRow.Children.Add(searchInfo);
+        var scroll = new ScrollViewer
+        {
+            Name = "GitHubAdoptScroll",
+            Height = 420,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Padding = new Thickness(0, 0, 8, 0),
+            IsVisible = false,
+            Content = rowsPanel,
+        };
 
         static Button ActionButton(string name, string label) => new()
         {
@@ -727,7 +758,7 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
         {
             Margin = new Thickness(0, 6, 0, 4),
             Spacing = 8,
-            Children = { explanation, buttonRow, status, rowsPanel },
+            Children = { explanation, buttonRow, status, searchRow, scroll },
         };
 
         void UpdateButtons()
@@ -739,6 +770,26 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
 
         static string DefaultPattern(GitHubAdoptionCandidate candidate) =>
             candidate.IsMsi ? "*.msi" : "*.exe";
+
+        void FilterRows()
+        {
+            string query = searchBox.Text?.Trim() ?? string.Empty;
+            int visible = 0;
+            foreach (var row in rows)
+            {
+                bool show = query.Length == 0
+                    || row.Candidate.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase)
+                    || (row.Candidate.Publisher?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false)
+                    || row.Candidate.DisplayVersion.Contains(query, StringComparison.OrdinalIgnoreCase)
+                    || (row.Candidate.InstallLocation?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false);
+                row.View.IsVisible = show;
+                if (show)
+                    visible++;
+            }
+            searchInfo.Text = CoreTools.Translate("Showing {0} of {1} program(s).", visible, rows.Count);
+            scroll.Offset = new Vector(0, 0);
+        }
+        searchBox.TextChanged += (_, _) => FilterRows();
 
         void AddRow(GitHubAdoptionCandidate candidate)
         {
@@ -809,6 +860,7 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
                 Repository = repo,
                 AssetPattern = pattern,
                 Status = rowStatus,
+                View = row,
             });
         }
 
@@ -820,6 +872,11 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
             status.Text = CoreTools.Translate("Scanning installed programs...");
             rows.Clear();
             rowsPanel.Children.Clear();
+            searchBox.Text = string.Empty;
+            searchBox.IsVisible = false;
+            searchInfo.IsVisible = false;
+            searchInfo.Text = string.Empty;
+            scroll.IsVisible = false;
             try
             {
                 if (InstalledPackagesLoader.Instance is not { } loader)
@@ -828,19 +885,29 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
                     return;
                 }
                 status.Text = CoreTools.Translate("Reloading installed programs before scanning...");
-                var installedPackages = await WaitForInstalledPackagesAsync(loader);
+                var (installedPackages, incomplete) = await ReloadInstalledPackagesAsync(loader);
                 var candidates = await Task.Run(() => GitHubAdoption.Scan(installedPackages));
                 if (candidates.Count == 0)
                 {
-                    status.Text = CoreTools.Translate(
-                        "No Local PC programs were found. Programs managed by WinGet, Chocolatey, Scoop or GitHub Releases are not listed here.");
+                    status.Text = incomplete
+                        ? CoreTools.Translate(
+                            "No Local PC programs were found, but some package manager listings failed, so the result may be incomplete.")
+                        : CoreTools.Translate(
+                            "No Local PC programs were found. Programs managed by WinGet, Chocolatey, Scoop or GitHub Releases are not listed here.");
                     return;
                 }
                 foreach (var candidate in candidates)
                     AddRow(candidate);
+                searchBox.IsVisible = true;
+                searchInfo.IsVisible = true;
+                scroll.IsVisible = true;
+                FilterRows();
                 status.Text = CoreTools.Translate(
                     "Found {0} Local PC program(s). Select the ones to match, then review and confirm.",
                     candidates.Count);
+                if (incomplete)
+                    status.Text += Environment.NewLine + CoreTools.Translate(
+                        "Some package manager listings failed; a program managed by another source may still appear here. Review the candidates carefully.");
             }
             catch (Exception ex)
             {

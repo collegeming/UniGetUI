@@ -202,7 +202,59 @@ public sealed class GitHubAdoptionTests : IDisposable
         Assert.Equal("other/FluidCursor", Assert.Single(GitHubReceipts.Load()).PackageId);
     }
 
-    private sealed class AdoptionFakeHandler : HttpMessageHandler
+    [Fact]
+    public async Task AdoptRejectsAProgramWithoutAnInstalledVersion()
+    {
+        var arpEntry = Entry(Key, "FluidCursor", "", "FluidCursor Contributors");
+        ArpEntries.Source = () => [arpEntry];
+        GitHubApiClient.TestHandlerFactory = () => new AdoptionFakeHandler();
+        var candidate = new GitHubAdoptionCandidate(
+            arpEntry.Location!,
+            "FluidCursor",
+            "",
+            "FluidCursor Contributors",
+            true,
+            arpEntry.InstallLocation,
+            false);
+
+        var result = await GitHubAdoption.AdoptAsync(candidate, "lyfiiu/FluidCursor");
+
+        Assert.False(result.Success);
+        Assert.Empty(GitHubReceipts.Load());
+    }
+
+    [Fact]
+    public async Task AdoptedProgramIsListedAndOffersANewerReleaseAsAnUpdate()
+    {
+        var arpEntry = Entry(Key, "FluidCursor", "2.7.0", "FluidCursor Contributors");
+        ArpEntries.Source = () => [arpEntry];
+        GitHubApiClient.TestHandlerFactory = () => new AdoptionFakeHandler(includeNewerRelease: true);
+        var candidate = new GitHubAdoptionCandidate(
+            arpEntry.Location!,
+            "FluidCursor",
+            "2.7.0",
+            "FluidCursor Contributors",
+            true,
+            arpEntry.InstallLocation,
+            false);
+        Assert.True((await GitHubAdoption.AdoptAsync(candidate, "lyfiiu/FluidCursor")).Success);
+
+        var installed = Assert.Single(GitHub.ListInstalledEntries());
+        Assert.Equal("FluidCursor", installed.Name);
+        Assert.Equal("2.7.0", installed.InstalledVersion);
+
+        var manager = new GitHub();
+        manager.Initialize();
+        var updates = manager.GetAvailableUpdates(out bool failed);
+
+        Assert.False(failed);
+        var update = Assert.Single(updates);
+        Assert.Equal("lyfiiu/FluidCursor", update.Id);
+        Assert.Equal("2.7.0", update.VersionString);
+        Assert.Equal("2.8.0", update.NewVersionString);
+    }
+
+    private sealed class AdoptionFakeHandler(bool includeNewerRelease = false) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
@@ -219,9 +271,13 @@ public sealed class GitHubAdoptionTests : IDisposable
                     {"total_count":1,"items":[{"full_name":"lyfiiu/FluidCursor","name":"FluidCursor","description":"Cursor app","owner":{"login":"lyfiiu"},"html_url":"https://github.com/lyfiiu/FluidCursor"}]}
                     """;
             else if (path.Equals("/repos/lyfiiu/FluidCursor/releases", StringComparison.OrdinalIgnoreCase))
-                json = """
-                    [{"id":504073148,"tag_name":"v2.7.0","name":"FluidCursor v2.7.0","draft":false,"prerelease":false,"published_at":"2026-12-30T14:46:48Z","html_url":"https://github.com/lyfiiu/FluidCursor/releases/tag/v2.7.0","assets":[{"id":972255364,"name":"FluidCursor-win64-setup.exe","size":2732792,"browser_download_url":"https://github.com/lyfiiu/FluidCursor/releases/download/v2.7.0/FluidCursor-win64-setup.exe","digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}]}]
-                    """;
+                json = includeNewerRelease
+                    ? """
+                        [{"id":504073149,"tag_name":"v2.8.0","name":"FluidCursor v2.8.0","draft":false,"prerelease":false,"published_at":"2027-01-01T00:00:00Z","html_url":"https://github.com/lyfiiu/FluidCursor/releases/tag/v2.8.0","assets":[{"id":972255365,"name":"FluidCursor-win64-setup.exe","size":2732793,"browser_download_url":"https://github.com/lyfiiu/FluidCursor/releases/download/v2.8.0/FluidCursor-win64-setup.exe","digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}]},{"id":504073148,"tag_name":"v2.7.0","name":"FluidCursor v2.7.0","draft":false,"prerelease":false,"published_at":"2026-12-30T14:46:48Z","html_url":"https://github.com/lyfiiu/FluidCursor/releases/tag/v2.7.0","assets":[{"id":972255364,"name":"FluidCursor-win64-setup.exe","size":2732792,"browser_download_url":"https://github.com/lyfiiu/FluidCursor/releases/download/v2.7.0/FluidCursor-win64-setup.exe","digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}]}]
+                        """
+                    : """
+                        [{"id":504073148,"tag_name":"v2.7.0","name":"FluidCursor v2.7.0","draft":false,"prerelease":false,"published_at":"2026-12-30T14:46:48Z","html_url":"https://github.com/lyfiiu/FluidCursor/releases/tag/v2.7.0","assets":[{"id":972255364,"name":"FluidCursor-win64-setup.exe","size":2732792,"browser_download_url":"https://github.com/lyfiiu/FluidCursor/releases/download/v2.7.0/FluidCursor-win64-setup.exe","digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}]}]
+                        """;
             else
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound)
                 {

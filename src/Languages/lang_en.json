@@ -3339,5 +3339,10 @@
   "Took over {0} program(s); {1} failed. See the messages in each row.": "Took over {0} program(s); {1} failed. See the messages in each row.",
   "Took over {0} program(s), but reloading installed packages failed: {1}": "Took over {0} program(s), but reloading installed packages failed: {1}",
   "No program was taken over. Check the messages in each row.": "No program was taken over. Check the messages in each row.",
-  "Take over installed programs for GitHub Releases updates": "Take over installed programs for GitHub Releases updates"
+  "Take over installed programs for GitHub Releases updates": "Take over installed programs for GitHub Releases updates",
+  "This program has no installed version in Apps and Features, so updates cannot be compared. Reinstall it with a version recorded there, or update it manually.": "This program has no installed version in Apps and Features, so updates cannot be compared. Reinstall it with a version recorded there, or update it manually.",
+  "No Local PC programs were found, but some package manager listings failed, so the result may be incomplete.": "No Local PC programs were found, but some package manager listings failed, so the result may be incomplete.",
+  "Some package manager listings failed; a program managed by another source may still appear here. Review the candidates carefully.": "Some package manager listings failed; a program managed by another source may still appear here. Review the candidates carefully.",
+  "Search local programs by name, publisher or version...": "Search local programs by name, publisher or version...",
+  "Showing {0} of {1} program(s).": "Showing {0} of {1} program(s)."
 }

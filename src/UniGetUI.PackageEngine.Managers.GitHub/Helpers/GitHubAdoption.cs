@@ -196,6 +196,10 @@ public static class GitHubAdoption
             entry.Location is { } location && SameLocation(location, candidate.Entry));
         if (arpEntry is null)
             return new(false, CoreTools.Translate("This program is no longer listed in Apps and Features. Rescan and try again."));
+        string installedVersion = GitHubVersion.Normalize(arpEntry.DisplayVersion);
+        if (installedVersion.Length == 0)
+            return new(false, CoreTools.Translate(
+                "This program has no installed version in Apps and Features, so updates cannot be compared. Reinstall it with a version recorded there, or update it manually."));
 
         try
         {
@@ -219,7 +223,6 @@ public static class GitHubAdoption
 
             IReadOnlyList<GitHubRelease> releases = await api.GetReleasesAsync(fullName, 50, cancellationToken)
                 .ConfigureAwait(false);
-            string installedVersion = GitHubVersion.Normalize(arpEntry.DisplayVersion);
             GitHubRelease? release = null;
             if (installedVersion.Length > 0)
             {
@@ -253,16 +256,13 @@ public static class GitHubAdoption
                 || !GitHubDownloader.IsAllowedDownloadHost(assetUri))
                 return new(false, CoreTools.Translate("The installer URL of {0} is not a trusted GitHub download address.", asset.Name));
 
-            string normalizedVersion = installedVersion.Length > 0
-                ? installedVersion
-                : GitHub.VersionOf(release);
             var receipt = new GitHubReceipt
             {
                 PackageId = fullName,
                 CanonicalFullName = fullName,
                 ReleaseId = release.Id,
                 Tag = release.TagName,
-                NormalizedVersion = normalizedVersion,
+                NormalizedVersion = installedVersion,
                 AssetId = asset.Id,
                 AssetName = asset.Name,
                 AssetSize = asset.Size,
