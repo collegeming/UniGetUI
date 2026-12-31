@@ -39,6 +39,7 @@ public static class GitHubAdoption
 {
     private static readonly Regex TrailingParenthetical = new(@"\s*[（(][^）)]*[）)]\s*$", RegexOptions.Compiled);
     private static readonly Regex TrailingVersion = new(@"\s+v?\d+(?:\.\d+)+\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    internal static Func<ArpInstalledEntry, IReadOnlyList<string>> UrlHintSource { get; set; } = ReadRegistryUrlHints;
 
     public static IReadOnlyList<GitHubAdoptionCandidate> Scan(IEnumerable<IPackage> installedPackages) =>
         Scan(installedPackages, ArpEntries.Read(), GitHubReceipts.Load());
@@ -118,22 +119,54 @@ public static class GitHubAdoption
         try
         {
             using GitHubApiClient api = GitHub.CreateApiClient();
-            var queries = new List<string> { $"{searchName} in:name" };
-            string compact = searchName.Replace(" ", "", StringComparison.Ordinal);
-            if (compact.Length >= 2 && !compact.Equals(searchName, StringComparison.OrdinalIgnoreCase))
+            var (ownerHints, repositoryHints) = ExtractUrlHints(UrlHintSource(candidate.Entry));
+            var queries = new List<string>();
+            string phrase = searchName.Replace("\"", "").Trim();
+            foreach (string owner in ownerHints.Take(2))
+                queries.Add($"{phrase} in:name user:{owner}");
+            queries.Add($"{phrase} in:name");
+            string compact = NormalizeName(searchName);
+            if (compact.Length >= 2 && !compact.Equals(phrase.Replace(" ", "", StringComparison.Ordinal), StringComparison.OrdinalIgnoreCase))
                 queries.Add($"{compact} in:name");
+            foreach (string owner in ownerHints.Take(2))
+                queries.Add($"user:{owner}");
 
-            IReadOnlyList<GitHubRepository> repositories = [];
+            var repositories = new Dictionary<string, GitHubRepository>(StringComparer.OrdinalIgnoreCase);
             foreach (string query in queries)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                repositories = await api.SearchRepositoriesAsync(query, 30, cancellationToken).ConfigureAwait(false);
-                if (repositories.Any(repository => Score(candidate, repository) > 0))
+                IReadOnlyList<GitHubRepository> found;
+                try
+                {
+                    found = await api.SearchRepositoriesAsync(query, 50, cancellationToken).ConfigureAwait(false);
+                }
+                catch (GitHubApiException ex) when (ex.StatusCode == 422)
+                {
+                    continue;
+                }
+                foreach (GitHubRepository repository in found)
+                {
+                    if (!string.IsNullOrWhiteSpace(repository.FullName))
+                        repositories.TryAdd(repository.FullName, repository);
+                }
+                if (repositories.Values.Any(repository => Score(candidate, repository, ownerHints) >= 100))
                     break;
             }
+            foreach (string repositoryHint in repositoryHints)
+            {
+                if (repositories.ContainsKey(repositoryHint)
+                    || !GitHub.TryParseRepositoryId(repositoryHint, out string fullName))
+                    continue;
+                repositories.TryAdd(fullName, new GitHubRepository
+                {
+                    FullName = fullName,
+                    Name = GitHub.RepositoryNameFrom(fullName),
+                    Owner = new GitHubOwner { Login = fullName[..fullName.IndexOf('/')] },
+                });
+            }
 
-            var ranked = repositories
-                .Select(repository => (Repository: repository, Score: PreliminaryScore(candidate, repository)))
+            var ranked = repositories.Values
+                .Select(repository => (Repository: repository, Score: PreliminaryScore(candidate, repository, ownerHints)))
                 .Where(match => match.Score > 0 && !string.IsNullOrWhiteSpace(match.Repository.FullName))
                 .OrderByDescending(match => match.Score)
                 .ThenBy(match => match.Repository.FullName.Length)
@@ -379,9 +412,12 @@ public static class GitHubAdoption
             : 1;
     }
 
-    private static int PreliminaryScore(GitHubAdoptionCandidate candidate, GitHubRepository repository)
+    private static int PreliminaryScore(
+        GitHubAdoptionCandidate candidate,
+        GitHubRepository repository,
+        IReadOnlyCollection<string>? ownerHints = null)
     {
-        int score = Score(candidate, repository);
+        int score = Score(candidate, repository, ownerHints);
         if (score == 0)
             return 0;
         string description = (repository.Description ?? string.Empty).ToLowerInvariant();
@@ -411,7 +447,10 @@ public static class GitHubAdoption
         return builder.ToString();
     }
 
-    private static int Score(GitHubAdoptionCandidate candidate, GitHubRepository repository)
+    private static int Score(
+        GitHubAdoptionCandidate candidate,
+        GitHubRepository repository,
+        IReadOnlyCollection<string>? ownerHints = null)
     {
         string app = NormalizeName(SearchName(candidate.DisplayName));
         string repo = NormalizeName(repository.Name);
@@ -434,7 +473,81 @@ public static class GitHubAdoption
         if (owner.Length >= 2 && publisher.Length >= 2
             && (publisher == owner || publisher.Contains(owner, StringComparison.Ordinal)))
             score += 15;
+        else if (owner.Length >= 2 && ownerHints is not null
+                 && ownerHints.Any(hint => NormalizeName(hint) == owner))
+            score += 25;
         return score;
+    }
+
+    private static (List<string> OwnerHints, List<string> RepositoryHints) ExtractUrlHints(
+        IReadOnlyList<string> urls)
+    {
+        var owners = new List<string>();
+        var repositories = new List<string>();
+        foreach (string raw in urls)
+        {
+            if (string.IsNullOrWhiteSpace(raw)
+                || !Uri.TryCreate(raw.Trim(), UriKind.Absolute, out Uri? uri)
+                || uri.Scheme is not ("http" or "https"))
+                continue;
+            string host = uri.Host.TrimEnd('.').ToLowerInvariant();
+            if (host.StartsWith("www.", StringComparison.Ordinal))
+                host = host[4..];
+            if (host == "github.com")
+            {
+                string[] segments = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+                if (segments.Length == 0 || !IsOwnerHint(segments[0]))
+                    continue;
+                owners.Add(segments[0].ToLowerInvariant());
+                if (segments.Length >= 2)
+                {
+                    string repo = segments[1].EndsWith(".git", StringComparison.OrdinalIgnoreCase)
+                        ? segments[1][..^4]
+                        : segments[1];
+                    if (GitHub.TryParseRepositoryId($"{segments[0]}/{repo}", out string fullName))
+                        repositories.Add(fullName);
+                }
+                continue;
+            }
+            int dot = host.IndexOf('.');
+            if (dot <= 1)
+                continue;
+            string label = host[..dot];
+            if (IsOwnerHint(label))
+                owners.Add(label);
+        }
+        return (
+            owners.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+            repositories.Distinct(StringComparer.OrdinalIgnoreCase).ToList());
+    }
+
+    private static bool IsOwnerHint(string value) =>
+        value.Length is >= 2 and <= 39
+        && value.All(ch => char.IsAsciiLetterOrDigit(ch) || ch == '-');
+
+    private static IReadOnlyList<string> ReadRegistryUrlHints(ArpInstalledEntry entry)
+    {
+        var values = new List<string>();
+        try
+        {
+            using Microsoft.Win32.RegistryKey? baseKey = Microsoft.Win32.RegistryKey.OpenBaseKey(
+                entry.Hive == ArpHive.Machine ? Microsoft.Win32.RegistryHive.LocalMachine : Microsoft.Win32.RegistryHive.CurrentUser,
+                entry.View == ArpView.Registry64 ? Microsoft.Win32.RegistryView.Registry64 : Microsoft.Win32.RegistryView.Registry32);
+            using Microsoft.Win32.RegistryKey? key = baseKey.OpenSubKey(
+                @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\" + entry.Key);
+            if (key is null)
+                return values;
+            foreach (string name in new[] { "URLInfoAbout", "URLUpdateInfo", "HelpLink" })
+            {
+                if (key.GetValue(name) is string value && !string.IsNullOrWhiteSpace(value))
+                    values.Add(value.Trim());
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            Logger.Debug($"Could not read URL hints for ARP entry {entry.Key}: {ex.Message}");
+        }
+        return values;
     }
 
     private static (ArpHive, ArpView, string) Key(ArpInstalledEntry entry) =>

@@ -671,12 +671,16 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
         public required Control View { get; init; }
     }
 
-    private static async Task<(IReadOnlyList<IPackage> Packages, bool Incomplete)> ReloadInstalledPackagesAsync(
-        InstalledPackagesLoader loader)
+    private static async Task<(IReadOnlyList<IPackage> Packages, bool Incomplete)> ReadInstalledPackagesAsync(
+        InstalledPackagesLoader loader,
+        bool refresh)
     {
         if (loader.IsLoading)
             await loader.WaitForCurrentLoadAsync();
-        await loader.ReloadPackages();
+        // The installed page already loads and periodically refreshes this inventory. Read that
+        // cached data unless the user explicitly asks for a fresh listing.
+        if (refresh || !loader.IsLoaded)
+            await loader.ReloadPackages();
         while (loader.IsLoading)
             await loader.WaitForCurrentLoadAsync();
         return (loader.Packages, loader.LastLoadReportedFailures);
@@ -738,13 +742,20 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
         var scanButton = ActionButton("GitHubAdoptScan", CoreTools.Translate("Scan local programs"));
         var matchButton = ActionButton("GitHubAdoptMatch", CoreTools.Translate("Match selected"));
         var confirmButton = ActionButton("GitHubAdoptConfirm", CoreTools.Translate("Take over selected"));
+        var refreshBox = new CheckBox
+        {
+            Name = "GitHubAdoptRefresh",
+            Content = CoreTools.Translate("Reload installed list before scanning"),
+            IsChecked = false,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
         matchButton.IsEnabled = false;
         confirmButton.IsEnabled = false;
         var buttonRow = new WrapPanel
         {
             ItemSpacing = 8,
             LineSpacing = 6,
-            Children = { scanButton, matchButton, confirmButton },
+            Children = { scanButton, matchButton, confirmButton, refreshBox },
         };
         var explanation = new TextBlock
         {
@@ -884,8 +895,10 @@ public sealed partial class PackageManagerPage : UserControl, ISettingsPage, IAs
                     status.Text = CoreTools.Translate("The installed programs list is not available yet.");
                     return;
                 }
-                status.Text = CoreTools.Translate("Reloading installed programs before scanning...");
-                var (installedPackages, incomplete) = await ReloadInstalledPackagesAsync(loader);
+                bool refresh = refreshBox.IsChecked == true;
+                if (refresh)
+                    status.Text = CoreTools.Translate("Reloading installed programs before scanning...");
+                var (installedPackages, incomplete) = await ReadInstalledPackagesAsync(loader, refresh);
                 var candidates = await Task.Run(() => GitHubAdoption.Scan(installedPackages));
                 if (candidates.Count == 0)
                 {

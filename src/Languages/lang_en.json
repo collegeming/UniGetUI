@@ -3344,5 +3344,6 @@
   "No Local PC programs were found, but some package manager listings failed, so the result may be incomplete.": "No Local PC programs were found, but some package manager listings failed, so the result may be incomplete.",
   "Some package manager listings failed; a program managed by another source may still appear here. Review the candidates carefully.": "Some package manager listings failed; a program managed by another source may still appear here. Review the candidates carefully.",
   "Search local programs by name, publisher or version...": "Search local programs by name, publisher or version...",
-  "Showing {0} of {1} program(s).": "Showing {0} of {1} program(s)."
+  "Showing {0} of {1} program(s).": "Showing {0} of {1} program(s).",
+  "Reload installed list before scanning": "Reload installed list before scanning"
 }

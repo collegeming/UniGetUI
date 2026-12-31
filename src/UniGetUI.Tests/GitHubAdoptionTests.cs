@@ -19,11 +19,13 @@ public sealed class GitHubAdoptionTests : IDisposable
     private readonly Func<IReadOnlyList<ArpEntry>> _oldArp = ArpEntries.Source;
     private readonly string? _oldReceipts = GitHubReceipts.TestPathOverride;
     private readonly Func<HttpMessageHandler>? _oldHandler = GitHubApiClient.TestHandlerFactory;
+    private readonly Func<ArpInstalledEntry, IReadOnlyList<string>> _oldUrlHints = GitHubAdoption.UrlHintSource;
 
     public GitHubAdoptionTests()
     {
         GitHubReceipts.TestPathOverride = Path.Combine(_root, "receipts.json");
         GitHubApiClient.TestHandlerFactory = null;
+        GitHubAdoption.UrlHintSource = _ => [];
         GitHubApiClient.ClearCache();
     }
 
@@ -32,6 +34,7 @@ public sealed class GitHubAdoptionTests : IDisposable
         ArpEntries.Source = _oldArp;
         GitHubReceipts.TestPathOverride = _oldReceipts;
         GitHubApiClient.TestHandlerFactory = _oldHandler;
+        GitHubAdoption.UrlHintSource = _oldUrlHints;
         GitHubApiClient.ClearCache();
         Directory.Delete(_root, recursive: true);
     }
@@ -285,6 +288,31 @@ public sealed class GitHubAdoptionTests : IDisposable
         Assert.Equal("PulseSetup-1.0.64.exe", Assert.Single(GitHubReceipts.Load()).AssetName);
     }
 
+    [Fact]
+    public async Task SuggestUsesHelpLinkOwnerHintAndMatchesTurboByInstalledVersion()
+    {
+        var candidate = new GitHubAdoptionCandidate(
+            new ArpInstalledEntry(ArpHive.User, ArpView.Registry64, "Turbo"),
+            "Turbo",
+            "158.0.8127.98",
+            "The Turbo Authors",
+            false,
+            @"E:\SoftWare\Turbo",
+            false);
+        GitHubAdoption.UrlHintSource = _ => ["https://tbrowser.cn/"];
+        var handler = new TurboFakeHandler();
+        GitHubApiClient.TestHandlerFactory = () => handler;
+
+        var suggestion = await GitHubAdoption.SuggestAsync(candidate);
+
+        Assert.False(suggestion.RateLimited);
+        Assert.Equal("tbrowser/Turbo-Browser", suggestion.FullName);
+        Assert.Equal("158.0.8127.98", suggestion.TagName);
+        Assert.Equal("TurboSetup_158.0.8127.98.exe", suggestion.AssetName);
+        Assert.Contains(handler.Requests, uri =>
+            uri.Query.Contains("tbrowser", StringComparison.OrdinalIgnoreCase));
+    }
+
     private sealed class AdoptionFakeHandler(bool includeNewerRelease = false) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(
@@ -353,6 +381,46 @@ public sealed class GitHubAdoptionTests : IDisposable
             else if (path.StartsWith("/repos/", StringComparison.OrdinalIgnoreCase)
                      && path.EndsWith("/releases", StringComparison.OrdinalIgnoreCase))
                 json = "[]";
+            else
+            {
+                status = HttpStatusCode.NotFound;
+                json = """{"message":"Not Found"}""";
+            }
+            return Task.FromResult(new HttpResponseMessage(status)
+            {
+                Content = new StringContent(json, Encoding.UTF8, "application/json"),
+            });
+        }
+    }
+
+    private sealed class TurboFakeHandler : HttpMessageHandler
+    {
+        public List<Uri> Requests { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            Uri uri = request.RequestUri!;
+            Requests.Add(uri);
+            string path = uri.AbsolutePath;
+            string json;
+            HttpStatusCode status = HttpStatusCode.OK;
+            if (path.Equals("/search/repositories", StringComparison.OrdinalIgnoreCase)
+                && uri.Query.Contains("tbrowser", StringComparison.OrdinalIgnoreCase))
+                json = """
+                    {"total_count":1,"items":[{"full_name":"tbrowser/Turbo-Browser","name":"Turbo-Browser","description":"Turbo Browser","owner":{"login":"tbrowser"}}]}
+                    """;
+            else if (path.Equals("/repos/tbrowser/Turbo-Browser/releases", StringComparison.OrdinalIgnoreCase))
+                json = """
+                    [{"id":700,"tag_name":"158.0.8127.98","name":"Turbo 158.0.8127.98","draft":false,"prerelease":false,"published_at":"2026-12-31T00:00:00Z","html_url":"https://github.com/tbrowser/Turbo-Browser/releases/tag/158.0.8127.98","assets":[
+                      {"id":701,"name":"TurboSetup_158.0.8127.98.dmg","size":100,"browser_download_url":"https://github.com/tbrowser/Turbo-Browser/releases/download/158.0.8127.98/TurboSetup_158.0.8127.98.dmg","digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+                      {"id":702,"name":"TurboSetup_158.0.8127.98.exe","size":200,"browser_download_url":"https://github.com/tbrowser/Turbo-Browser/releases/download/158.0.8127.98/TurboSetup_158.0.8127.98.exe","digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+                      {"id":703,"name":"Turbo_158.0.8127.98_portable.7z","size":300,"browser_download_url":"https://github.com/tbrowser/Turbo-Browser/releases/download/158.0.8127.98/Turbo_158.0.8127.98_portable.7z","digest":"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}
+                    ]}]
+                    """;
+            else if (path.Equals("/search/repositories", StringComparison.OrdinalIgnoreCase))
+                json = """{"total_count":0,"items":[]}""";
             else
             {
                 status = HttpStatusCode.NotFound;

@@ -3382,5 +3382,6 @@
   "No Local PC programs were found, but some package manager listings failed, so the result may be incomplete.": "未找到来源为“本地电脑”的程序，但部分包管理器列表获取失败，结果可能不完整。",
   "Some package manager listings failed; a program managed by another source may still appear here. Review the candidates carefully.": "部分包管理器列表获取失败，由其他来源管理的程序也可能出现在这里。请仔细核对候选项。",
   "Search local programs by name, publisher or version...": "按名称、发布者或版本搜索本机程序...",
-  "Showing {0} of {1} program(s).": "显示 {0} / {1} 个程序。"
+  "Showing {0} of {1} program(s).": "显示 {0} / {1} 个程序。",
+  "Reload installed list before scanning": "扫描前重新加载已安装列表"
 }
